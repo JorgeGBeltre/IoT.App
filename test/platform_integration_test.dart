@@ -1,0 +1,986 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:iot_app/application/controllers/auth_controller.dart';
+import 'package:iot_app/application/controllers/platform_fleet_controller.dart';
+import 'package:iot_app/application/controllers/provisioning_session_controller.dart';
+import 'package:iot_app/application/controllers/switch_fleet_controller.dart';
+import 'package:iot_app/application/use_cases/control_lan_switch_use_case.dart';
+import 'package:iot_app/application/use_cases/discover_lan_switches_use_case.dart';
+import 'package:iot_app/application/use_cases/parse_onboarding_payload_use_case.dart';
+import 'package:iot_app/application/use_cases/provision_compatible_softap_use_case.dart';
+import 'package:iot_app/application/use_cases/provision_quick_pairing_use_case.dart';
+import 'package:iot_app/application/use_cases/provision_soundwave_use_case.dart';
+import 'package:iot_app/core/result/result.dart';
+import 'package:iot_app/domain/entities/discovered_candidate.dart';
+import 'package:iot_app/domain/entities/local_scene.dart';
+import 'package:iot_app/domain/entities/provisioning_credentials.dart';
+import 'package:iot_app/domain/entities/switch_device.dart';
+import 'package:iot_app/domain/entities/user_session.dart';
+import 'package:iot_app/domain/ports/provisioning_strategy.dart';
+import 'package:iot_app/domain/repositories/i_acoustic_pairing_repository.dart';
+import 'package:iot_app/domain/repositories/i_ble_provisioning_repository.dart';
+import 'package:iot_app/domain/repositories/i_device_vault_repository.dart';
+import 'package:iot_app/domain/repositories/i_lan_switch_repository.dart';
+import 'package:iot_app/domain/repositories/i_smartconfig_repository.dart';
+import 'package:iot_app/domain/repositories/i_softap_provisioning_repository.dart';
+import 'package:iot_app/infrastructure/api/iot_api_client.dart';
+import 'package:iot_app/infrastructure/onboarding/qr_nfc_matter_parser_adapter.dart';
+import 'package:iot_app/infrastructure/provisioning/provisioning_manager.dart';
+import 'package:iot_app/infrastructure/realtime/fleet_signalr_service.dart';
+import 'package:iot_app/main.dart';
+import 'package:iot_app/presentation/l10n/app_strings.dart';
+import 'package:iot_app/presentation/l10n/presentation_labels.dart';
+import 'package:iot_app/presentation/screens/fleet_map_screen.dart';
+import 'package:iot_app/presentation/screens/platform_device_detail_screen.dart';
+import 'package:iot_app/presentation/screens/unified_onboarding_screen.dart';
+import 'package:iot_app/presentation/theme/app_theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+const String _tenantId = '11111111-1111-1111-1111-111111111111';
+const String _switchId = '22222222-2222-2222-2222-222222222222';
+const String _trackerId = '33333333-3333-3333-3333-333333333333';
+const String _glpSensorId = '44444444-4444-4444-4444-444444444444';
+
+final class _FakeBleRepo implements IBleProvisioningRepository {
+  List<DiscoveredCandidate> candidates = const <DiscoveredCandidate>[
+    DiscoveredCandidate(
+      id: 'ESP32A1B2C3',
+      displayName: 'Interruptor A1B2C3',
+      transport: CandidateTransport.bleGatt,
+      rssi: -49,
+      model: 'Smart Switch',
+    ),
+  ];
+
+  @override
+  Future<Result<List<DiscoveredCandidate>>> scanProvisionableDevices({
+    Duration timeout = const Duration(seconds: 6),
+  }) async =>
+      Ok(candidates);
+
+  @override
+  Future<Result<DiscoveredCandidate>> provisionOverBleGatt({
+    required DiscoveredCandidate candidate,
+    required ProvisioningCredentials credentials,
+  }) async =>
+      Ok(candidate);
+
+  @override
+  Future<void> stopScan() async {}
+}
+
+final class _FakeSmartConfigRepo implements ISmartConfigRepository {
+  @override
+  Future<Result<({String? ssid, String? bssid, String? localIpv4})>>
+      readActiveWifiContext() async => const Ok((
+            ssid: 'Hogar_2.4G',
+            bssid: '11:22:33:44:55:66',
+            localIpv4: '192.168.1.10',
+          ));
+
+  @override
+  Future<Result<DiscoveredCandidate>> broadcastSmartConfig({
+    required ProvisioningCredentials credentials,
+    String? localIpv4,
+    Duration timeout = const Duration(seconds: 40),
+  }) async =>
+      const Ok(
+        DiscoveredCandidate(
+          id: 'ESP32A1B2C3',
+          displayName: 'Interruptor A1B2C3',
+          transport: CandidateTransport.smartConfigAck,
+        ),
+      );
+
+  @override
+  Future<void> stopSmartConfig() async {}
+}
+
+final class _FakeSoftApRepo implements ISoftApProvisioningRepository {
+  @override
+  Future<Result<void>> connectToDeviceSoftAp({
+    required String softApSsid,
+    String softApPassword = '12345678',
+  }) async =>
+      const Ok(null);
+
+  @override
+  Future<Result<DiscoveredCandidate>> fetchSoftApDeviceIdentity({
+    String gatewayIp = '192.168.4.1',
+    int port = 80,
+  }) async =>
+      const Ok(
+        DiscoveredCandidate(
+          id: 'ESP32A1B2C3',
+          displayName: 'Dispositivo A1B2C3',
+          transport: CandidateTransport.softAp,
+        ),
+      );
+
+  @override
+  Future<Result<void>> postSoftApCredentials({
+    required ProvisioningCredentials credentials,
+    String gatewayIp = '192.168.4.1',
+    int port = 80,
+  }) async =>
+      const Ok(null);
+
+  @override
+  Future<Result<void>> restoreHomeWifiConnection() async => const Ok(null);
+}
+
+final class _FakeAcousticRepo implements IAcousticPairingRepository {
+  @override
+  Uint8List encodeCredentialsToWavPcm(ProvisioningCredentials credentials) =>
+      Uint8List(44);
+
+  @override
+  Future<Result<void>> playSoundWaveCredentials({
+    required ProvisioningCredentials credentials,
+    int repeatCount = 3,
+  }) async =>
+      const Ok(null);
+
+  @override
+  Future<void> stopPlayback() async {}
+}
+
+final class _EmptyLanRepo implements ILanSwitchRepository {
+  @override
+  Future<Result<List<SwitchDevice>>> discoverMdnsSwitches({
+    required Map<String, String> knownKeysByDeviceId,
+    Duration timeout = const Duration(seconds: 4),
+  }) async =>
+      const Ok(<SwitchDevice>[]);
+
+  @override
+  Future<Result<SwitchDevice>> fetchSwitchInfo(SwitchDevice device) async =>
+      Ok(device);
+
+  @override
+  Future<Result<SwitchDevice>> setRelayState(
+    SwitchDevice device, {
+    required bool turnOn,
+  }) async =>
+      Ok(device.copyWith(relayOn: turnOn));
+
+  @override
+  Future<Result<SwitchDevice>> setStartupMode(
+    SwitchDevice device,
+    StartupMode mode,
+  ) async =>
+      Ok(device.copyWith(startupMode: mode));
+
+  @override
+  Future<Result<SwitchDevice>> setPulseConfig(
+    SwitchDevice device,
+    PulseConfig config,
+  ) async =>
+      Ok(device.copyWith(pulse: config));
+
+  @override
+  Future<Result<SwitchDevice>> setStatusLed(
+    SwitchDevice device, {
+    required bool enabled,
+  }) async =>
+      Ok(device.copyWith(sledOnline: enabled));
+
+  @override
+  Future<Result<SwitchDevice>> setTimers(
+    SwitchDevice device,
+    List<ScheduledTimer> timers,
+  ) async =>
+      Ok(device.copyWith(timers: timers));
+
+  @override
+  Future<Result<void>> updateSwitchWifi(
+    SwitchDevice device, {
+    required String ssid,
+    required String password,
+  }) async =>
+      const Ok(null);
+
+  @override
+  Future<Result<void>> triggerVerifiedLocalOta(
+    SwitchDevice device, {
+    required Uri firmwareUrl,
+    required String sha256Hex,
+  }) async =>
+      const Ok(null);
+}
+
+final class _EmptyVaultRepo implements IDeviceVaultRepository {
+  @override
+  Future<Result<List<SwitchDevice>>> loadSavedSwitches() async =>
+      const Ok(<SwitchDevice>[]);
+
+  @override
+  Future<Result<void>> upsertSwitch(SwitchDevice device) async =>
+      const Ok(null);
+
+  @override
+  Future<Result<void>> removeSwitch(String deviceId) async => const Ok(null);
+
+  @override
+  Future<Result<List<LocalScene>>> loadSavedScenes() async =>
+      const Ok(<LocalScene>[]);
+
+  @override
+  Future<Result<void>> saveScenes(List<LocalScene> scenes) async =>
+      const Ok(null);
+}
+
+Map<String, dynamic> _buildSampleDevicesPayload({
+  String switchName = 'Interruptor Cocina',
+  bool switchOn = false,
+  bool includeGlp = true,
+}) {
+  final nowIso = DateTime.now().toUtc().toIso8601String();
+  final items = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'id': _switchId,
+      'tenantId': _tenantId,
+      'name': switchName,
+      'chipId': 'SW-COCINA-01',
+      'model': 'Interruptor 2CH',
+      'groupName': 'Cocina',
+      'operationalStatus': 'Online',
+      'capabilities': <String>['Switch', 'Telemetry'],
+      'lastCommunication': nowIso,
+      'latestMetrics': <String, dynamic>{
+        'switch_1': switchOn ? 'on' : 'off',
+        'switch_2': 'off',
+        'power_w': 125.4,
+        'voltage_v': 220.8,
+        'current_a': 0.57,
+      },
+    },
+    <String, dynamic>{
+      'id': _trackerId,
+      'tenantId': _tenantId,
+      'name': 'Camión Reparto 01',
+      'chipId': 'GPS-TRK-01',
+      'model': 'Rastreador GPS',
+      'groupName': 'Flota Norte',
+      'operationalStatus': 'Moving',
+      'capabilities': <String>['Gps', 'Telemetry'],
+      'lastCommunication': nowIso,
+      'latestPosition': <String, dynamic>{
+        'latitude': 18.4861,
+        'longitude': -69.9312,
+        'speedKph': 54.0,
+        'heading': 92.0,
+        'recordedAt': nowIso,
+      },
+    },
+    if (includeGlp)
+      <String, dynamic>{
+        'id': _glpSensorId,
+        'tenantId': _tenantId,
+        'name': 'Tanque Estacionario GLP',
+        'chipId': 'GLP-SNS-01',
+        'model': 'Sensor GLP',
+        'groupName': 'Planta',
+        'operationalStatus': 'Online',
+        'capabilities': <String>['Sensor', 'Telemetry', 'Location'],
+        'lastCommunication': nowIso,
+        'latestMetrics': <String, dynamic>{
+          'tank_level_pct': 78.0,
+          'pressure_bar': 8.2,
+          'temperature_c': 27.4,
+          'battery_pct': 93.0,
+        },
+        'latestPosition': <String, dynamic>{
+          'latitude': 18.4864,
+          'longitude': -69.9315,
+          'recordedAt': nowIso,
+        },
+      },
+  ];
+  return <String, dynamic>{'items': items, 'totalCount': items.length};
+}
+
+Widget _wrapWithTheme(Widget child, [UiPreferencesController? prefs]) {
+  final controller = prefs ?? UiPreferencesController();
+  return UiPreferencesScope(
+    controller: controller,
+    child: MaterialApp(
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      home: child,
+    ),
+  );
+}
+
+void main() {
+  group('Unified Mobile + IoT.Api + SignalR + Map + 11-State Provisioning', () {
+    test(
+      'PresentationLabels & error sanitizer expose zero forbidden protocol/vendor terms',
+      () {
+        final forbidden = RegExp(
+          r'psc-b67|gatt|uuid|0xbbb0|0xfff6|zeroconf|10\.10\.7\.1|192\.168\.4\.1|8081|mqtt|aes-128|sha-256|gpio13|cse7766|chipid|mapbox',
+          caseSensitive: false,
+        );
+
+        for (final stage in OnboardingVisualStage.values) {
+          expect(
+            forbidden.hasMatch(
+              PresentationLabels.onboardingStageTitle(
+                stage,
+                language: AppLanguage.es,
+              ),
+            ),
+            isFalse,
+          );
+          expect(
+            forbidden.hasMatch(
+              PresentationLabels.onboardingStageSubtitle(
+                stage,
+                language: AppLanguage.es,
+              ),
+            ),
+            isFalse,
+          );
+          expect(
+            forbidden.hasMatch(
+              PresentationLabels.onboardingStageTitle(
+                stage,
+                language: AppLanguage.en,
+              ),
+            ),
+            isFalse,
+          );
+        }
+
+        for (final method in ProvisioningMethodId.values) {
+          expect(
+            forbidden.hasMatch(
+              PresentationLabels.provisioningMethodTitle(
+                method,
+                language: AppLanguage.es,
+              ),
+            ),
+            isFalse,
+          );
+          expect(
+            forbidden.hasMatch(
+              PresentationLabels.provisioningMethodSubtitle(
+                method,
+                language: AppLanguage.es,
+              ),
+            ),
+            isFalse,
+          );
+        }
+
+        final sanitized = PresentationLabels.sanitizeUserFacingError(
+          'SocketException on http://10.10.7.1:8081/zeroconf/switch MQTT GATT 0xBBB0 PSC-B67-GL',
+          language: AppLanguage.es,
+        );
+        expect(forbidden.hasMatch(sanitized), isFalse);
+
+        expect(
+          PresentationLabels.sanitizeCandidateName(
+            'IOT-1000ae6123',
+            '1000ae6123',
+          ),
+          isNot(contains('IOT-')),
+        );
+      },
+    );
+
+    test(
+      'IotApiClient automatically rotates expired access token via POST /auth/refresh on 401',
+      () async {
+        var refreshCalled = 0;
+        var devicesCalls = 0;
+
+        final mockHttp = MockClient((request) async {
+          if (request.url.path.endsWith('/auth/refresh')) {
+            refreshCalled++;
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'token': 'fresh-jwt-token',
+                'refreshToken': 'fresh-refresh-token',
+                'username': 'operador',
+                'email': 'operador@empresa.com',
+                'tenantId': _tenantId,
+                'role': 'Operator',
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+
+          if (request.url.path.endsWith('/devices')) {
+            devicesCalls++;
+            final authHeader = request.headers['authorization'] ?? '';
+            if (authHeader == 'Bearer expired-jwt') {
+              return http.Response('{"detail":"Token expired"}', 401);
+            }
+            if (authHeader == 'Bearer fresh-jwt-token') {
+              return http.Response(
+                jsonEncode(_buildSampleDevicesPayload()),
+                200,
+                headers: const <String, String>{
+                  'content-type': 'application/json',
+                },
+              );
+            }
+          }
+
+          return http.Response('Not Found', 404);
+        });
+
+        final storage = InMemorySessionStorage(
+          initialSession: UserSession(
+            token: 'expired-jwt',
+            refreshToken: 'valid-refresh-token',
+            userId: 'user-1',
+            fullName: 'Operador Demo',
+            username: 'operador',
+            email: 'operador@empresa.com',
+            tenantId: _tenantId,
+            role: 'Operator',
+            expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 5)),
+          ),
+        );
+
+        final client = IotApiClient(
+          sessionStorage: storage,
+          httpClient: mockHttp,
+          initialBaseUrl: 'http://localhost:5000/api/v1',
+        );
+        client.setSessionInMemory(await storage.readSession());
+
+        final res = await client.getDevices();
+        expect(res.isOk, isTrue);
+        expect(refreshCalled, 1);
+        expect(devicesCalls, 2);
+        expect(res.valueOrNull!.length, 3);
+        expect((await storage.readSession())?.token, 'fresh-jwt-token');
+      },
+    );
+
+    testWidgets(
+      'End-to-end Intro -> Login -> Unified Home -> SignalR Real-Time Map & Clustering -> Detail Rename/Unbind -> Logout',
+      (tester) async {
+        var switchOn = false;
+        var currentSwitchName = 'Interruptor Cocina';
+        var glpBound = true;
+        var logoutCalled = false;
+        final dispatchedCommands = <Map<String, dynamic>>[];
+
+        final mockHttp = MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/auth/login') && request.method == 'POST') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'token': 'valid-jwt',
+                'refreshToken': 'valid-refresh',
+                'username': 'jorge',
+                'email': 'jorge@plataforma.io',
+                'fullName': 'Jorge Operador',
+                'tenantId': _tenantId,
+                'role': 'TenantAdmin',
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+
+          if (path.endsWith('/auth/logout') && request.method == 'POST') {
+            logoutCalled = true;
+            return http.Response('{}', 200);
+          }
+
+          if (path.endsWith('/devices') && request.method == 'GET') {
+            return http.Response(
+              jsonEncode(
+                _buildSampleDevicesPayload(
+                  switchName: currentSwitchName,
+                  switchOn: switchOn,
+                  includeGlp: glpBound,
+                ),
+              ),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+
+          if (path.endsWith('/devices/$_switchId/commands') &&
+              request.method == 'POST') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            dispatchedCommands.add(body);
+            switchOn = !switchOn;
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'commandId': 'cmd-1',
+                'status': 'Sent',
+              }),
+              202,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+
+          if (path.endsWith('/devices/$_switchId') &&
+              request.method == 'PATCH') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            currentSwitchName =
+                (body['name'] ?? currentSwitchName).toString();
+            final updated = (_buildSampleDevicesPayload(
+              switchName: currentSwitchName,
+              switchOn: switchOn,
+              includeGlp: glpBound,
+            )['items'] as List<dynamic>)
+                .first;
+            return http.Response(
+              jsonEncode(updated),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+
+          if (path.endsWith('/devices/$_glpSensorId') &&
+              request.method == 'DELETE') {
+            glpBound = false;
+            return http.Response('', 204);
+          }
+
+          return http.Response('{}', 200);
+        });
+
+        final storage = InMemorySessionStorage(initialIntroSeen: false);
+        late final AuthController authController;
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: mockHttp,
+          initialBaseUrl: 'http://localhost:5000/api/v1',
+          onUnauthorizedLogout: () => authController.handleForcedUnauthorized(),
+        );
+        authController = AuthController(
+          apiClient: apiClient,
+          sessionStorage: storage,
+        );
+
+        final signalR = FleetSignalRService();
+        final ble = _FakeBleRepo();
+        final sc = _FakeSmartConfigRepo();
+        final ap = _FakeSoftApRepo();
+        final ac = _FakeAcousticRepo();
+        final lan = _EmptyLanRepo();
+        final vault = _EmptyVaultRepo();
+
+        final localFleet = SwitchFleetController(
+          discoverUseCase: DiscoverLanSwitchesUseCase(
+            lanRepository: lan,
+            vaultRepository: vault,
+          ),
+          controlUseCase: ControlLanSwitchUseCase(
+            lanRepository: lan,
+            vaultRepository: vault,
+          ),
+        );
+        final sessionCtrl = ProvisioningSessionController(
+          quickPairingUseCase: ProvisionQuickPairingUseCase(
+            bleRepository: ble,
+            smartConfigRepository: sc,
+            lanRepository: lan,
+            vaultRepository: vault,
+          ),
+          softApUseCase: ProvisionCompatibleSoftApUseCase(
+            softApRepository: ap,
+            lanRepository: lan,
+            vaultRepository: vault,
+          ),
+          soundWaveUseCase: ProvisionSoundWaveUseCase(
+            acousticRepository: ac,
+            lanRepository: lan,
+            vaultRepository: vault,
+          ),
+          onboardingUseCase: ParseOnboardingPayloadUseCase(
+            QrNfcMatterParserAdapter(),
+          ),
+          smartConfigRepository: sc,
+        );
+        final platformFleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: signalR,
+          localSwitchController: localFleet,
+        );
+        final provisioningManager = ProvisioningManager(
+          apiClient: apiClient,
+          strategies: <IProvisioningStrategy>[
+            BleProvisioningStrategy(ble),
+            SoftApProvisioningStrategy(ap),
+            SmartConfigProvisioningStrategy(sc),
+            LocalNetworkProvisioningStrategy(lan),
+            const ManualClaimProvisioningStrategy(),
+          ],
+          onlinePollAttempts: 1,
+          onlinePollInterval: const Duration(milliseconds: 10),
+        );
+
+        await tester.pumpWidget(
+          IotApp(
+            fleetController: localFleet,
+            sessionController: sessionCtrl,
+            uiPreferencesController: UiPreferencesController(),
+            authController: authController,
+            platformFleetController: platformFleet,
+            provisioningManager: provisioningManager,
+            skipSignalRNegotiation: true,
+            offlineMapTiles: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Intro walkthrough -> Skip to Login
+        expect(find.text('Omitir'), findsOneWidget);
+        await tester.tap(find.text('Omitir'));
+        await tester.pumpAndSettle();
+
+        // 2. Login screen -> Authenticate against IoT.Api
+        await tester.enterText(
+          find.byKey(const Key('auth_login_username_field')),
+          'jorge@plataforma.io',
+        );
+        await tester.enterText(
+          find.byKey(const Key('auth_login_password_field')),
+          'ClaveSegura123!',
+        );
+        await tester.tap(find.byKey(const Key('auth_login_submit_btn')));
+        await tester.pumpAndSettle();
+
+        // 3. Unified Home displays all 3 devices (Switch, Vehicle Tracker, GLP Sensor)
+        expect(find.text('Interruptor Cocina'), findsOneWidget);
+        expect(find.text('Camión Reparto 01'), findsOneWidget);
+        expect(find.text('Tanque Estacionario GLP'), findsOneWidget);
+
+        // Toggle switch channel 1 directly from Home
+        await tester.tap(find.byKey(const Key('home_toggle_$_switchId')));
+        await tester.pumpAndSettle();
+        expect(dispatchedCommands, isNotEmpty);
+
+        // 4. Open Switch Detail -> Rename via PATCH /api/v1/devices/{id}
+        await tester.tap(find.text('Interruptor Cocina'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('switch_detail_channel_1_btn')), findsOneWidget);
+        expect(find.byKey(const Key('switch_detail_channel_2_btn')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('device_detail_edit_btn')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('device_detail_rename_input')),
+          'Interruptor Principal',
+        );
+        await tester.tap(
+          find.byKey(const Key('device_detail_save_rename_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Interruptor Principal'), findsWidgets);
+
+        Navigator.of(tester.element(find.byType(PlatformDeviceDetailScreen))).pop();
+        await tester.pumpAndSettle();
+
+        // 5. Navigate to Mapa tab -> Verify clustering at default zoom (12.5 < 14) & zero "Mapbox" text
+        await tester.tap(find.text('Mapa').last);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Mapbox'), findsNothing);
+        expect(
+          find.byKey(const Key('map_cluster_marker_2')),
+          findsOneWidget,
+        );
+
+        // Tap cluster to zoom in and reveal individual markers
+        await tester.tap(find.byKey(const Key('map_cluster_marker_2')));
+        await tester.pumpAndSettle();
+
+        // Push live SignalR position update via `\x1e`-framed JSON Hub Protocol
+        signalR.handleRawFrameForTesting(
+          '${jsonEncode(<String, dynamic>{
+            "type": 1,
+            "target": "DevicePositionUpdated",
+            "arguments": <dynamic>[
+              <String, dynamic>{
+                "deviceId": _trackerId,
+                "latitude": 18.4910,
+                "longitude": -69.9250,
+                "speed": 72.5,
+                "course": 180.0,
+                "timestamp": DateTime.now().toUtc().toIso8601String(),
+              },
+            ],
+          })}\x1e',
+        );
+        await tester.pumpAndSettle();
+
+        // Tap tracker marker to inspect live position card
+        await tester.tap(
+          find.byKey(const Key('map_device_marker_$_trackerId')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Posición en tiempo real'), findsOneWidget);
+
+        // 6. Return to Inicio -> Open GLP Sensor Detail -> Unbind via DELETE /api/v1/devices/{id}
+        await tester.tap(find.text('Inicio'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Tanque Estacionario GLP'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('78.0 %'), findsWidgets);
+
+        await tester.tap(find.byKey(const Key('device_detail_unbind_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('device_detail_confirm_unbind_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Tanque Estacionario GLP'), findsNothing);
+
+        // 7. Navigate to Perfil -> Logout cleanly back to AuthLoginScreen
+        await tester.tap(find.text('Perfil'));
+        await tester.pumpAndSettle();
+        expect(find.text('Jorge Operador'), findsOneWidget);
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('profile_logout_button')),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(find.byKey(const Key('profile_logout_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('profile_confirm_logout_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(logoutCalled, isTrue);
+        expect(
+          find.byKey(const Key('auth_login_username_field')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'ProvisioningManager & UnifiedOnboardingScreen drive standardized 11 states including Dispositivo agregado & Dispositivo ya vinculado',
+      (tester) async {
+        var simulateAlreadyBound = false;
+        final recordedStages = <OnboardingVisualStage>[];
+
+        final mockHttp = MockClient((request) async {
+          if (request.url.path.endsWith('/devices/provision')) {
+            if (simulateAlreadyBound) {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'detail':
+                      "ChipId 'ESP32A1B2C3' ya está registrado en la plataforma.",
+                }),
+                409,
+                headers: const <String, String>{
+                  'content-type': 'application/json',
+                },
+              );
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'created': true,
+                'deviceKey': '9a8b7c6d-1111-4222-8333-444455556666',
+                'bindToken': 'bind-tok-1',
+                'credentials': <String, dynamic>{
+                  'deviceId': _switchId,
+                  'chipId': 'ESP32A1B2C3',
+                  'brokerHost': 'iot.empresa.com',
+                  'brokerPort': 8883,
+                  'mqttUsername': 'dev_user',
+                  'mqttPasswordPlaintext': 'dev_secret',
+                },
+                'bundles': <String, dynamic>{
+                  'bleSchemaAJson': '{"ssid":"Hogar_2.4G"}',
+                },
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+
+          if (request.url.path.endsWith('/devices/$_switchId')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'id': _switchId,
+                'tenantId': _tenantId,
+                'name': 'Luz Entrada',
+                'chipId': 'ESP32A1B2C3',
+                'deviceType': 'SmartSwitch',
+                'status': 'Online',
+                'isOnline': true,
+                'attributes': <String, dynamic>{'room': 'Sala'},
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+
+          return http.Response('{"items":[]}', 200);
+        });
+
+        final storage = InMemorySessionStorage(
+          initialSession: const UserSession(
+            token: 'jwt-ok',
+            userId: 'user-1',
+            fullName: 'Jorge Operador',
+            username: 'jorge',
+            email: 'jorge@plataforma.io',
+            tenantId: _tenantId,
+            role: 'TenantAdmin',
+          ),
+        );
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: mockHttp,
+          initialBaseUrl: 'http://localhost:5000/api/v1',
+        );
+        apiClient.setSessionInMemory(await storage.readSession());
+
+        final ble = _FakeBleRepo();
+        final manager = ProvisioningManager(
+          apiClient: apiClient,
+          strategies: <IProvisioningStrategy>[
+            BleProvisioningStrategy(ble),
+            const ManualClaimProvisioningStrategy(),
+          ],
+          onlinePollAttempts: 1,
+          onlinePollInterval: const Duration(milliseconds: 10),
+        );
+        manager.addListener(() {
+          if (recordedStages.isEmpty || recordedStages.last != manager.stage) {
+            recordedStages.add(manager.stage);
+          }
+        });
+
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: FleetSignalRService(),
+        );
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            UnifiedOnboardingScreen(
+              provisioningManager: manager,
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter 2.4 GHz Wi-Fi credentials & start BLE Quick Pairing
+        await tester.enterText(
+          find.byKey(const Key('onboarding_wifi_ssid_field')),
+          'Hogar_2.4G',
+        );
+        await tester.enterText(
+          find.byKey(const Key('onboarding_wifi_pass_field')),
+          'MiWifi24Ghz',
+        );
+        await tester.enterText(
+          find.byKey(const Key('onboarding_device_name_field')),
+          'Luz Entrada',
+        );
+        await tester.ensureVisible(
+          find.byKey(const Key('onboarding_start_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
+
+        expect(manager.stage, OnboardingVisualStage.deviceAdded);
+        expect(find.text('Dispositivo agregado'), findsOneWidget);
+        expect(
+          recordedStages,
+          containsAllInOrder(<OnboardingVisualStage>[
+            OnboardingVisualStage.searching,
+            OnboardingVisualStage.deviceFound,
+            OnboardingVisualStage.connecting,
+            OnboardingVisualStage.configuringWifi,
+            OnboardingVisualStage.sendingCredentials,
+            OnboardingVisualStage.awaitingConnection,
+            OnboardingVisualStage.registeringDevice,
+            OnboardingVisualStage.deviceAdded,
+          ]),
+        );
+
+        // Verify already-bound conflict maps cleanly to `Dispositivo ya vinculado`
+        simulateAlreadyBound = true;
+        final conflictOutcome = await manager.executeProvisioning(
+          const ProvisioningRequestContext(
+            method: ProvisioningMethodId.bleQuickPair,
+            wifiSsid: 'Hogar_2.4G',
+            wifiPassword: 'MiWifi24Ghz',
+          ),
+        );
+        expect(conflictOutcome.isErr, isTrue);
+        expect(manager.stage, OnboardingVisualStage.alreadyBound);
+        expect(
+          PresentationLabels.onboardingStageTitle(
+            manager.stage,
+            language: AppLanguage.es,
+          ),
+          'Dispositivo ya vinculado',
+        );
+      },
+    );
+
+    testWidgets(
+      'FleetMapScreen renders empty-state & filter pills without exposing Mapbox branding',
+      (tester) async {
+        final storage = InMemorySessionStorage();
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: MockClient((_) async => http.Response('{"items":[]}', 200)),
+        );
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: FleetSignalRService(),
+        );
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            Scaffold(
+              body: FleetMapScreen(
+                platformFleetController: fleet,
+                offlineTiles: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Mapbox'), findsNothing);
+        expect(
+          find.textContaining(
+            'Aún no hay dispositivos con ubicación reportada',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+  });
+}

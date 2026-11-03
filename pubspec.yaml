@@ -1,0 +1,47 @@
+name: iot_app
+description: >-
+  Unified IoT.App mobile application (Flutter / Dart 3) for smart switches,
+  telemetry sensors, and GPS fleet tracking with real-time cloud and LAN control.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  flutter_blue_plus: ^1.34.5
+  multicast_dns: ^0.3.2+7
+  wifi_iot: ^0.3.19+1
+  network_info_plus: ^6.1.1
+  permission_handler: ^11.3.1
+  mobile_scanner: ^6.0.2
+  nfc_manager: ^3.5.0
+  audioplayers: ^6.1.0
+  flutter_secure_storage: ^9.2.2
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+  web_socket_channel: ^3.0.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/add_device/
+    - assets/images/categories/
+    - assets/images/fuse_pair/
+    - assets/images/settings/
+    - assets/images/shell/
+    - assets/images/uiid32/
+  fonts:
+    - family: RobotoMediumNumbers
+      fonts:
+        - asset: assets/fonts/roboto_medium_numbers.ttf
+          weight: 500
+

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Android XML lacks CIDR syntax for arbitrary RFC1918 LAN switch IPs (e.g. 192.168.x.x:8081).
+         Socket cleartext is permitted at OS level solely for SoftAP (10.10.7.1) and local LAN :8081/zeroconf/*
+         (which uses AES-128-CBC / MD5(deviceKey) payload encryption), while MdnsZeroconfLanAdapter
+         strictly rejects any non-RFC1918 / non-.local host in Dart. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
+

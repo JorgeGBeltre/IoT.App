@@ -1,0 +1,906 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+
+import '../../core/errors/app_failure.dart';
+import '../../core/result/result.dart';
+import '../../domain/entities/platform_device.dart';
+import '../../domain/entities/user_session.dart';
+
+/// Port for secure persistence of authenticated user session & server base URL.
+abstract interface class ISessionStorage {
+  Future<UserSession?> readSession();
+  Future<void> writeSession(UserSession session);
+  Future<void> clearSession();
+
+  Future<bool> readIntroSeen();
+  Future<void> writeIntroSeen(bool seen);
+
+  Future<String?> readApiBaseUrlOverride();
+  Future<void> writeApiBaseUrlOverride(String? baseUrl);
+}
+
+final class SecureSessionStorageAdapter implements ISessionStorage {
+  SecureSessionStorageAdapter({FlutterSecureStorage? storage})
+      : _storage = storage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(encryptedSharedPreferences: true),
+            );
+
+  static const String _sessionKey = 'iot_platform_user_session_v1';
+  static const String _introKey = 'iot_platform_intro_seen_v1';
+  static const String _apiUrlKey = 'iot_platform_api_base_url_v1';
+
+  final FlutterSecureStorage _storage;
+
+  @override
+  Future<UserSession?> readSession() async {
+    try {
+      final raw = await _storage.read(key: _sessionKey);
+      if (raw == null || raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final session = UserSession.fromJson(decoded);
+        return session.token.isNotEmpty ? session : null;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> writeSession(UserSession session) async {
+    await _storage.write(
+      key: _sessionKey,
+      value: jsonEncode(session.toJson()),
+    );
+  }
+
+  @override
+  Future<void> clearSession() async {
+    await _storage.delete(key: _sessionKey);
+  }
+
+  @override
+  Future<bool> readIntroSeen() async {
+    try {
+      final v = await _storage.read(key: _introKey);
+      return v == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> writeIntroSeen(bool seen) async {
+    await _storage.write(key: _introKey, value: seen ? 'true' : 'false');
+  }
+
+  @override
+  Future<String?> readApiBaseUrlOverride() async {
+    try {
+      final v = await _storage.read(key: _apiUrlKey);
+      return (v != null && v.trim().isNotEmpty) ? v.trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> writeApiBaseUrlOverride(String? baseUrl) async {
+    if (baseUrl == null || baseUrl.trim().isEmpty) {
+      await _storage.delete(key: _apiUrlKey);
+    } else {
+      await _storage.write(key: _apiUrlKey, value: baseUrl.trim());
+    }
+  }
+}
+
+/// Deterministic in-memory storage used in widget/integration tests.
+final class InMemorySessionStorage implements ISessionStorage {
+  InMemorySessionStorage({
+    UserSession? initialSession,
+    bool initialIntroSeen = true,
+    String? initialApiBaseUrl,
+  })  : _session = initialSession,
+        _introSeen = initialIntroSeen,
+        _apiBaseUrl = initialApiBaseUrl;
+
+  UserSession? _session;
+  bool _introSeen;
+  String? _apiBaseUrl;
+
+  @override
+  Future<UserSession?> readSession() async => _session;
+
+  @override
+  Future<void> writeSession(UserSession session) async {
+    _session = session;
+  }
+
+  @override
+  Future<void> clearSession() async {
+    _session = null;
+  }
+
+  @override
+  Future<bool> readIntroSeen() async => _introSeen;
+
+  @override
+  Future<void> writeIntroSeen(bool seen) async {
+    _introSeen = seen;
+  }
+
+  @override
+  Future<String?> readApiBaseUrlOverride() async => _apiBaseUrl;
+
+  @override
+  Future<void> writeApiBaseUrlOverride(String? baseUrl) async {
+    _apiBaseUrl = baseUrl;
+  }
+}
+
+/// Result returned by `POST /api/v1/devices/provision` or `POST /api/v1/devices/claim`.
+final class ProvisionedDeviceBundle {
+  const ProvisionedDeviceBundle({
+    required this.created,
+    required this.deviceId,
+    required this.chipId,
+    required this.brokerHost,
+    required this.brokerPort,
+    required this.apiKey,
+    this.deviceKey = '',
+    this.bindToken = '',
+    this.bleSchemaAJson,
+    this.bleSchemaBJson,
+    this.softApPayloadJson,
+    this.lanConfigPlainJson,
+  });
+
+  final bool created;
+  final String deviceId;
+  final String chipId;
+  final String brokerHost;
+  final int brokerPort;
+  final String apiKey;
+  final String deviceKey;
+  final String bindToken;
+  final String? bleSchemaAJson;
+  final String? bleSchemaBJson;
+  final String? softApPayloadJson;
+  final String? lanConfigPlainJson;
+
+  Map<String, dynamic> toTransportMap({
+    required String wifiSsid,
+    required String wifiPassword,
+  }) {
+    return <String, dynamic>{
+      'deviceId': deviceId,
+      'chipId': chipId,
+      'ssid': wifiSsid,
+      'pass': wifiPassword,
+      'password': wifiPassword,
+      'server': brokerHost,
+      'serverName': brokerHost,
+      'port': brokerPort,
+      'mqttHost': brokerHost,
+      'mqttPort': brokerPort,
+      'apikey': apiKey,
+      'account': apiKey,
+      'mqtt_user': apiKey,
+      'mqtt_pass': apiKey,
+      'devicekey': deviceKey,
+      'bind_token': bindToken,
+      if (bleSchemaAJson != null) 'bleSchemaAJson': bleSchemaAJson,
+      if (bleSchemaBJson != null) 'bleSchemaBJson': bleSchemaBJson,
+      if (softApPayloadJson != null) 'softApPayloadJson': softApPayloadJson,
+      if (lanConfigPlainJson != null) 'lanConfigPlainJson': lanConfigPlainJson,
+    };
+  }
+
+  factory ProvisionedDeviceBundle.fromJson(Map<String, dynamic> json) {
+    final creds = (json['credentials'] is Map)
+        ? (json['credentials'] as Map).map((k, v) => MapEntry(k.toString(), v))
+        : const <String, dynamic>{};
+    final bundles = (json['bundles'] is Map)
+        ? (json['bundles'] as Map).map((k, v) => MapEntry(k.toString(), v))
+        : const <String, dynamic>{};
+
+    return ProvisionedDeviceBundle(
+      created: json['created'] == true,
+      deviceId: (creds['deviceId'] ?? json['deviceId'] ?? '').toString(),
+      chipId: (creds['chipId'] ?? json['chipId'] ?? '').toString(),
+      brokerHost: (creds['brokerHost'] ?? '127.0.0.1').toString(),
+      brokerPort: (creds['brokerPort'] is num)
+          ? (creds['brokerPort'] as num).toInt()
+          : int.tryParse((creds['brokerPort'] ?? '1883').toString()) ?? 1883,
+      apiKey: (creds['mqttPasswordPlaintext'] ??
+              creds['mqttUsername'] ??
+              creds['apiKey'] ??
+              '')
+          .toString(),
+      deviceKey: (json['deviceKey'] ?? '').toString(),
+      bindToken: (json['bindToken'] ?? '').toString(),
+      bleSchemaAJson: bundles['bleSchemaAJson']?.toString(),
+      bleSchemaBJson: bundles['bleSchemaBJson']?.toString(),
+      softApPayloadJson: bundles['softApPayloadJson']?.toString(),
+      lanConfigPlainJson: bundles['lanZeroconfConfigPlainJson']?.toString(),
+    );
+  }
+}
+
+/// REST client connecting Mobile (`IoT.App`) to the unified `IoT.Api` backend.
+final class IotApiClient {
+  IotApiClient({
+    required ISessionStorage sessionStorage,
+    http.Client? httpClient,
+    String? initialBaseUrl,
+    this.onUnauthorizedLogout,
+  })  : _storage = sessionStorage,
+        _http = httpClient ?? http.Client(),
+        _baseUrl = _normalizeBaseUrl(
+          initialBaseUrl ??
+              const String.fromEnvironment(
+                'IOT_API_BASE_URL',
+                defaultValue: 'http://10.0.2.2:5000/api/v1',
+              ),
+        );
+
+  final ISessionStorage _storage;
+  final http.Client _http;
+  final void Function()? onUnauthorizedLogout;
+
+  String _baseUrl;
+  UserSession? _activeSession;
+  Completer<Result<UserSession>>? _refreshInFlight;
+
+  String get baseUrl => _baseUrl;
+  UserSession? get activeSession => _activeSession;
+
+  /// Resolves the SignalR hub base origin (`http://host:port`) from [baseUrl].
+  String get serverOrigin {
+    final stripped = _baseUrl.replaceFirst(RegExp(r'/api/v\d+/?$'), '');
+    return stripped.endsWith('/')
+        ? stripped.substring(0, stripped.length - 1)
+        : stripped;
+  }
+
+  void setSessionInMemory(UserSession? session) {
+    _activeSession = session;
+  }
+
+  Future<void> setBaseUrl(String nextBaseUrl) async {
+    _baseUrl = _normalizeBaseUrl(nextBaseUrl);
+    await _storage.writeApiBaseUrlOverride(_baseUrl);
+  }
+
+  static String _normalizeBaseUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 'http://10.0.2.2:5000/api/v1';
+    final noTrailing = trimmed.endsWith('/')
+        ? trimmed.substring(0, trimmed.length - 1)
+        : trimmed;
+    if (RegExp(r'/api/v\d+$').hasMatch(noTrailing)) {
+      return noTrailing;
+    }
+    return '$noTrailing/api/v1';
+  }
+
+  Uri _uri(String path, [Map<String, String>? query]) {
+    final cleanPath = path.startsWith('/') ? path : '/$path';
+    final parsed = Uri.parse('$_baseUrl$cleanPath');
+    if (query == null || query.isEmpty) return parsed;
+    return parsed.replace(queryParameters: query);
+  }
+
+  Map<String, String> _headers({
+    bool authenticated = true,
+    Map<String, String>? extra,
+  }) {
+    final map = <String, String>{
+      'Content-Type': 'application/json; charset=utf-8',
+      'Accept': 'application/json',
+    };
+    if (authenticated &&
+        _activeSession != null &&
+        _activeSession!.token.isNotEmpty) {
+      map['Authorization'] = 'Bearer ${_activeSession!.token}';
+    }
+    if (extra != null) {
+      map.addAll(extra);
+    }
+    return map;
+  }
+
+  Future<http.Response> _sendAuthorized(
+    Future<http.Response> Function(Map<String, String> headers) sendFn, {
+    Map<String, String>? extraHeaders,
+  }) async {
+    var response = await sendFn(
+      _headers(authenticated: true, extra: extraHeaders),
+    ).timeout(const Duration(seconds: 12));
+
+    if (response.statusCode == 401 &&
+        _activeSession?.refreshToken != null &&
+        _activeSession!.refreshToken!.isNotEmpty) {
+      final refreshed = await refreshSession();
+      if (refreshed.isOk) {
+        response = await sendFn(
+          _headers(authenticated: true, extra: extraHeaders),
+        ).timeout(const Duration(seconds: 12));
+      } else {
+        await _storage.clearSession();
+        _activeSession = null;
+        onUnauthorizedLogout?.call();
+      }
+    }
+    return response;
+  }
+
+  // =========================================================================
+  // Auth Endpoints (`/api/v1/auth/*`)
+  // =========================================================================
+
+  Future<Result<UserSession>> login({
+    required String usernameOrEmail,
+    required String password,
+    String? tenantId,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'username': usernameOrEmail.trim(),
+        'password': password,
+        if (tenantId != null && tenantId.trim().isNotEmpty)
+          'tenantId': tenantId.trim(),
+      };
+      final res = await _http
+          .post(
+            _uri('/auth/login'),
+            headers: _headers(authenticated: false),
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (res.statusCode != 200) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        return const Err(TransportFailure('Respuesta de sesión inválida.'));
+      }
+      final session = UserSession.fromJson(decoded);
+      _activeSession = session;
+      await _storage.writeSession(session);
+      return Ok(session);
+    } on TimeoutException {
+      return const Err(TimeoutFailure('Tiempo de espera agotado al iniciar sesión.'));
+    } catch (e) {
+      return Err(TransportFailure('Error de conexión: $e'));
+    }
+  }
+
+  Future<Result<UserSession>> register({
+    required String fullName,
+    required String email,
+    required String password,
+    String? organizationName,
+    String? username,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'fullName': fullName.trim(),
+        'email': email.trim(),
+        'password': password,
+        if (organizationName != null && organizationName.trim().isNotEmpty)
+          'organizationName': organizationName.trim(),
+        if (username != null && username.trim().isNotEmpty)
+          'username': username.trim(),
+      };
+      final res = await _http
+          .post(
+            _uri('/auth/register'),
+            headers: _headers(authenticated: false),
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (res.statusCode != 200 && res.statusCode != 201) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        return const Err(TransportFailure('Respuesta de registro inválida.'));
+      }
+      final session = UserSession.fromJson(decoded);
+      _activeSession = session;
+      await _storage.writeSession(session);
+      return Ok(session);
+    } on TimeoutException {
+      return const Err(TimeoutFailure('Tiempo de espera agotado al crear la cuenta.'));
+    } catch (e) {
+      return Err(TransportFailure('Error de conexión: $e'));
+    }
+  }
+
+  Future<Result<UserSession>> refreshSession() async {
+    if (_refreshInFlight != null) {
+      return _refreshInFlight!.future;
+    }
+    final currentRefresh = _activeSession?.refreshToken;
+    if (currentRefresh == null || currentRefresh.isEmpty) {
+      return const Err(ValidationFailure('Sesión expirada.'));
+    }
+
+    final completer = Completer<Result<UserSession>>();
+    _refreshInFlight = completer;
+
+    try {
+      final res = await _http
+          .post(
+            _uri('/auth/refresh'),
+            headers: _headers(authenticated: false),
+            body: jsonEncode(<String, dynamic>{'refreshToken': currentRefresh}),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode != 200) {
+        const err = Err<UserSession>(ValidationFailure('Sesión expirada.'));
+        completer.complete(err);
+        return err;
+      }
+
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        const err = Err<UserSession>(TransportFailure('Sesión inválida.'));
+        completer.complete(err);
+        return err;
+      }
+
+      final nextSession = UserSession.fromJson(decoded);
+      _activeSession = nextSession;
+      await _storage.writeSession(nextSession);
+      final ok = Ok<UserSession>(nextSession);
+      completer.complete(ok);
+      return ok;
+    } catch (e) {
+      final err = Err<UserSession>(TransportFailure('Error al renovar sesión: $e'));
+      completer.complete(err);
+      return err;
+    } finally {
+      _refreshInFlight = null;
+    }
+  }
+
+  Future<void> logout() async {
+    try {
+      if (_activeSession != null && _activeSession!.token.isNotEmpty) {
+        await _http
+            .post(_uri('/auth/logout'), headers: _headers(authenticated: true))
+            .timeout(const Duration(seconds: 5));
+      }
+    } catch (_) {
+      // Always clear local session even if network is unreachable.
+    } finally {
+      _activeSession = null;
+      await _storage.clearSession();
+    }
+  }
+
+  Future<Result<String>> requestPasswordRecovery({
+    required String email,
+  }) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/auth/forgot-password'),
+            headers: _headers(authenticated: false),
+            body: jsonEncode(<String, dynamic>{'email': email.trim()}),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = _decodeJsonObject(res.body);
+        final msg = decoded?['message']?.toString() ??
+            'Si el correo existe, recibirás un código de verificación.';
+        return Ok(msg);
+      }
+      return Err(ValidationFailure(_extractErrorMessage(res)));
+    } catch (e) {
+      return Err(TransportFailure('Error de conexión: $e'));
+    }
+  }
+
+  Future<Result<String>> verifyRecoveryOtp({
+    required String email,
+    required String otpCode,
+  }) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/auth/verify-otp'),
+            headers: _headers(authenticated: false),
+            body: jsonEncode(<String, dynamic>{
+              'email': email.trim(),
+              'otp': otpCode.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        final decoded = _decodeJsonObject(res.body);
+        final resetToken =
+            (decoded?['resetToken'] ?? decoded?['token'] ?? otpCode.trim())
+                .toString();
+        return Ok(resetToken);
+      }
+      return Err(ValidationFailure(_extractErrorMessage(res)));
+    } catch (e) {
+      return Err(TransportFailure('Error de conexión: $e'));
+    }
+  }
+
+  Future<Result<void>> resetPassword({
+    required String email,
+    required String resetToken,
+    required String newPassword,
+  }) async {
+    try {
+      final res = await _http
+          .post(
+            _uri('/auth/reset-password'),
+            headers: _headers(authenticated: false),
+            body: jsonEncode(<String, dynamic>{
+              'email': email.trim(),
+              'resetToken': resetToken.trim(),
+              'newPassword': newPassword,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return const Ok(null);
+      }
+      return Err(ValidationFailure(_extractErrorMessage(res)));
+    } catch (e) {
+      return Err(TransportFailure('Error de conexión: $e'));
+    }
+  }
+
+  Future<Result<UserSession>> verifyCurrentUser() async {
+    final current = _activeSession;
+    if (current == null) {
+      return const Err(ValidationFailure('Sin sesión activa.'));
+    }
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.get(_uri('/auth/me'), headers: headers),
+      );
+      if (res.statusCode != 200) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) return Ok(current);
+      final updated = current.copyWith(
+        userId: decoded['id']?.toString() ?? current.userId,
+        username: decoded['username']?.toString() ?? current.username,
+        email: decoded['email']?.toString() ?? current.email,
+        fullName: decoded['fullName']?.toString() ?? current.fullName,
+        role: decoded['role']?.toString() ?? current.role,
+        tenantId: decoded['tenantId']?.toString() ?? current.tenantId,
+      );
+      _activeSession = updated;
+      await _storage.writeSession(updated);
+      return Ok(updated);
+    } catch (e) {
+      return Err(TransportFailure('No se pudo verificar la sesión: $e'));
+    }
+  }
+
+  // =========================================================================
+  // Devices, Provisioning, Commands & Positions (`/api/v1/devices/*`)
+  // =========================================================================
+
+  Future<Result<List<PlatformDevice>>> getDevices() async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.get(_uri('/devices'), headers: headers),
+      );
+      if (res.statusCode != 200) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      final decoded = jsonDecode(res.body);
+      final List<dynamic> rawItems;
+      if (decoded is List) {
+        rawItems = decoded;
+      } else if (decoded is Map && decoded['items'] is List) {
+        rawItems = decoded['items'] as List<dynamic>;
+      } else if (decoded is Map && decoded['data'] is List) {
+        rawItems = decoded['data'] as List<dynamic>;
+      } else {
+        return const Ok(<PlatformDevice>[]);
+      }
+      final list = <PlatformDevice>[];
+      for (final item in rawItems) {
+        if (item is Map<String, dynamic>) {
+          list.add(PlatformDevice.fromJson(item));
+        } else if (item is Map) {
+          list.add(
+            PlatformDevice.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          );
+        }
+      }
+      return Ok(list);
+    } on TimeoutException {
+      return const Err(TimeoutFailure('Tiempo de espera agotado al consultar dispositivos.'));
+    } catch (e) {
+      return Err(TransportFailure('Error al obtener dispositivos: $e'));
+    }
+  }
+
+  Future<Result<PlatformDevice>> getDeviceById(String deviceId) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.get(_uri('/devices/$deviceId'), headers: headers),
+      );
+      if (res.statusCode != 200) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        return const Err(TransportFailure('Dispositivo inválido.'));
+      }
+      return Ok(PlatformDevice.fromJson(decoded));
+    } catch (e) {
+      return Err(TransportFailure('Error al obtener dispositivo: $e'));
+    }
+  }
+
+  Future<Result<PlatformDevice>> updateDevice({
+    required String deviceId,
+    String? name,
+    String? room,
+    String? model,
+    String? manufacturer,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        if (name != null) 'name': name.trim(),
+        if (room != null) 'room': room.trim(),
+        if (model != null) 'model': model.trim(),
+        if (manufacturer != null) 'manufacturer': manufacturer.trim(),
+      };
+      final res = await _sendAuthorized(
+        (headers) => _http.patch(
+          _uri('/devices/$deviceId'),
+          headers: headers,
+          body: jsonEncode(body),
+        ),
+      );
+      if (res.statusCode != 200) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        return const Err(TransportFailure('Respuesta inválida al actualizar.'));
+      }
+      return Ok(PlatformDevice.fromJson(decoded));
+    } catch (e) {
+      return Err(TransportFailure('No se pudo actualizar el dispositivo: $e'));
+    }
+  }
+
+  Future<Result<void>> deleteDevice(String deviceId) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.delete(_uri('/devices/$deviceId'), headers: headers),
+      );
+      if (res.statusCode != 200 && res.statusCode != 204) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      return const Ok(null);
+    } catch (e) {
+      return Err(TransportFailure('No se pudo desvincular el dispositivo: $e'));
+    }
+  }
+
+  Future<Result<ProvisionedDeviceBundle>> provisionDevice({
+    required String chipId,
+    String? macAddress,
+    String? name,
+    String? model,
+    String? manufacturer,
+    String? pairingMode,
+    String? wifiSsid,
+    String? wifiPassword,
+    Map<String, String?>? deviceParameters,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'chipId': chipId.trim(),
+        if (macAddress != null && macAddress.trim().isNotEmpty)
+          'macAddress': macAddress.trim(),
+        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+        if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+        if (manufacturer != null && manufacturer.trim().isNotEmpty)
+          'manufacturer': manufacturer.trim(),
+        if (pairingMode != null && pairingMode.trim().isNotEmpty)
+          'pairingMode': pairingMode.trim(),
+        if (wifiSsid != null && wifiSsid.isNotEmpty) 'wifiSsid': wifiSsid,
+        if (wifiPassword != null && wifiPassword.isNotEmpty)
+          'wifiPassword': wifiPassword,
+        if (deviceParameters != null && deviceParameters.isNotEmpty)
+          'deviceParameters': deviceParameters,
+      };
+      final res = await _sendAuthorized(
+        (headers) => _http.post(
+          _uri('/devices/provision'),
+          headers: headers,
+          body: jsonEncode(body),
+        ),
+      );
+
+      if (res.statusCode == 409) {
+        return Err(AlreadyBoundFailure(_extractErrorMessage(res)));
+      }
+      if (res.statusCode != 200 && res.statusCode != 201) {
+        final msg = _extractErrorMessage(res);
+        final lower = msg.toLowerCase();
+        if (lower.contains('ya está registrado') ||
+            lower.contains('chipidtaken') ||
+            lower.contains('already')) {
+          return Err(AlreadyBoundFailure(msg));
+        }
+        return Err(ValidationFailure(msg));
+      }
+
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        return const Err(TransportFailure('Paquete de provisión inválido.'));
+      }
+      return Ok(ProvisionedDeviceBundle.fromJson(decoded));
+    } on TimeoutException {
+      return const Err(TimeoutFailure('Tiempo de espera agotado al registrar el dispositivo.'));
+    } catch (e) {
+      return Err(TransportFailure('Error al registrar el dispositivo: $e'));
+    }
+  }
+
+  Future<Result<ProvisionedDeviceBundle>> claimDevice({
+    required String chipId,
+    required String claimSecret,
+    String? name,
+    String? model,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'chipId': chipId.trim(),
+        'claimSecret': claimSecret.trim(),
+        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+        if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+      };
+      final res = await _sendAuthorized(
+        (headers) => _http.post(
+          _uri('/devices/claim'),
+          headers: headers,
+          body: jsonEncode(body),
+        ),
+      );
+      if (res.statusCode == 409) {
+        return Err(AlreadyBoundFailure(_extractErrorMessage(res)));
+      }
+      if (res.statusCode != 200 && res.statusCode != 201) {
+        final msg = _extractErrorMessage(res);
+        if (msg.toLowerCase().contains('ya está registrado') ||
+            msg.toLowerCase().contains('already')) {
+          return Err(AlreadyBoundFailure(msg));
+        }
+        return Err(ValidationFailure(msg));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        return const Err(TransportFailure('Respuesta de vinculación inválida.'));
+      }
+      return Ok(ProvisionedDeviceBundle.fromJson(decoded));
+    } catch (e) {
+      return Err(TransportFailure('Error al vincular con código: $e'));
+    }
+  }
+
+  Future<Result<String>> sendCommand({
+    required String deviceId,
+    required String commandName,
+    Map<String, dynamic>? payload,
+  }) async {
+    try {
+      final idempotencyKey = _generateUuidV4();
+      final res = await _sendAuthorized(
+        (headers) => _http.post(
+          _uri('/devices/$deviceId/commands'),
+          headers: headers,
+          body: jsonEncode(<String, dynamic>{
+            'commandName': commandName,
+            'payloadJson': payload != null ? jsonEncode(payload) : null,
+          }),
+        ),
+        extraHeaders: <String, String>{'Idempotency-Key': idempotencyKey},
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      return Ok((decoded?['commandId'] ?? idempotencyKey).toString());
+    } catch (e) {
+      return Err(TransportFailure('No se pudo enviar la acción: $e'));
+    }
+  }
+
+  Future<Result<List<DevicePosition>>> getDevicePositions(
+    String deviceId,
+  ) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) =>
+            _http.get(_uri('/devices/$deviceId/positions'), headers: headers),
+      );
+      if (res.statusCode != 200) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      final rawList = decoded?['positions'];
+      if (rawList is! List) return const Ok(<DevicePosition>[]);
+      final out = <DevicePosition>[];
+      for (final item in rawList) {
+        if (item is Map) {
+          final pos = DevicePosition.fromJson(
+            item.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (pos.isValid) out.add(pos);
+        }
+      }
+      return Ok(out);
+    } catch (e) {
+      return Err(TransportFailure('Error al consultar historial de ubicación: $e'));
+    }
+  }
+
+  static Map<String, dynamic>? _decodeJsonObject(String raw) {
+    if (raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _extractErrorMessage(http.Response res) {
+    final decoded = _decodeJsonObject(res.body);
+    if (decoded != null) {
+      final candidate = decoded['detail'] ??
+          decoded['error'] ??
+          decoded['message'] ??
+          decoded['title'];
+      if (candidate != null && candidate.toString().trim().isNotEmpty) {
+        return candidate.toString().trim();
+      }
+    }
+    return 'Solicitud rechazada (${res.statusCode}).';
+  }
+
+  static String _generateUuidV4() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int b) => b.toRadixString(16).padLeft(2, '0');
+    final h = bytes.map(hex).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20, 32)}';
+  }
+}

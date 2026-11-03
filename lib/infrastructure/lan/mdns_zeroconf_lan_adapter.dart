@@ -1,0 +1,498 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:multicast_dns/multicast_dns.dart';
+
+import '../../core/crypto/zeroconf_crypto.dart';
+import '../../core/errors/app_failure.dart';
+import '../../core/result/result.dart';
+import '../../domain/entities/switch_device.dart';
+import '../../domain/repositories/i_lan_switch_repository.dart';
+
+/// Implements mDNS local network discovery and encrypted LAN switch control.
+final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
+  MdnsZeroconfLanAdapter({http.Client? httpClient})
+      : _http = httpClient ?? http.Client();
+
+  static const String iotLanMdnsService = '_iot._tcp.local';
+
+  final http.Client _http;
+
+  @override
+  Future<Result<List<SwitchDevice>>> discoverMdnsSwitches({
+    required Map<String, String> knownKeysByDeviceId,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    final client = MDnsClient();
+    final discovered = <String, SwitchDevice>{};
+
+    try {
+      await client.start();
+
+      await for (final PtrResourceRecord ptr in client
+          .lookup<PtrResourceRecord>(
+            ResourceRecordQuery.serverPointer(iotLanMdnsService),
+          )
+          .timeout(timeout, onTimeout: (sink) => sink.close())) {
+        String? hostIp;
+        var port = 8081;
+        final txtMap = <String, String>{};
+
+        await for (final SrvResourceRecord srv in client.lookup<SrvResourceRecord>(
+          ResourceRecordQuery.service(ptr.domainName),
+        )) {
+          port = srv.port;
+          await for (final IPAddressResourceRecord ipRec
+              in client.lookup<IPAddressResourceRecord>(
+            ResourceRecordQuery.addressIPv4(srv.target),
+          )) {
+            hostIp = ipRec.address.address;
+            break;
+          }
+          break;
+        }
+
+        await for (final TxtResourceRecord txt in client.lookup<TxtResourceRecord>(
+          ResourceRecordQuery.text(ptr.domainName),
+        )) {
+          for (final line in txt.text.split('\n')) {
+            final eq = line.indexOf('=');
+            if (eq > 0) {
+              txtMap[line.substring(0, eq).trim()] = line.substring(eq + 1).trim();
+            }
+          }
+          break;
+        }
+
+        if (hostIp == null || hostIp.isEmpty) continue;
+
+        final id = txtMap['id'] ?? _extractIdFromPtr(ptr.domainName);
+        if (id == null || id.isEmpty) continue;
+
+        final encrypted = txtMap['encrypt'] == 'true';
+        final seq = int.tryParse(txtMap['seq'] ?? '0') ?? 0;
+        final rawData =
+            '${txtMap['data1'] ?? ''}${txtMap['data2'] ?? ''}${txtMap['data3'] ?? ''}${txtMap['data4'] ?? ''}';
+        final knownKey = knownKeysByDeviceId[id] ?? '';
+
+        Map<String, dynamic>? stateJson;
+        if (rawData.isNotEmpty) {
+          if (encrypted && knownKey.isNotEmpty && txtMap['iv'] != null) {
+            final dec = ZeroconfCrypto.decryptZeroconfPayload(
+              deviceKey: knownKey,
+              ivBase64: txtMap['iv']!,
+              dataBase64: rawData,
+            );
+            if (dec case Ok(:final value)) {
+              stateJson = _tryDecodeMap(value);
+            }
+          } else if (!encrypted) {
+            stateJson = _tryDecodeMap(rawData);
+          }
+        }
+
+        final baseDevice = SwitchDevice(
+          deviceId: id,
+          name: 'Switch ${id.substring(id.length >= 4 ? id.length - 4 : 0)}',
+          hostIp: hostIp,
+          port: port,
+          deviceKey: knownKey,
+          encryptedLan: encrypted,
+          sequence: seq,
+          onlineLan: true,
+        );
+
+        discovered[id] = stateJson != null
+            ? _applyInfoJson(baseDevice, stateJson)
+            : baseDevice;
+      }
+
+      return Ok(discovered.values.toList());
+    } catch (e) {
+      return Err(TransportFailure('mDNS LAN discovery error: $e'));
+    } finally {
+      client.stop();
+    }
+  }
+
+  @override
+  Future<Result<SwitchDevice>> fetchSwitchInfo(SwitchDevice device) async {
+    final infoRes = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/info',
+      innerPayload: const <String, dynamic>{},
+    );
+
+    return infoRes.fold(
+      onOk: (dataMap) {
+        final updated = _applyInfoJson(device.copyWith(onlineLan: true), dataMap);
+        return Ok(updated);
+      },
+      onErr: Err.new,
+    );
+  }
+
+  @override
+  Future<Result<SwitchDevice>> setRelayState(
+    SwitchDevice device, {
+    required bool turnOn,
+  }) async {
+    final res = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/switch',
+      innerPayload: <String, dynamic>{'switch': turnOn ? 'on' : 'off'},
+    );
+    return res.fold(
+      onOk: (_) => Ok(
+        device.copyWith(
+          relayOn: turnOn,
+          sequence: device.sequence + 1,
+          onlineLan: true,
+        ),
+      ),
+      onErr: Err.new,
+    );
+  }
+
+  @override
+  Future<Result<SwitchDevice>> setStartupMode(
+    SwitchDevice device,
+    StartupMode mode,
+  ) async {
+    final res = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/startup',
+      innerPayload: <String, dynamic>{'startup': mode.wireValue},
+    );
+    return res.fold(
+      onOk: (_) => Ok(device.copyWith(startupMode: mode, onlineLan: true)),
+      onErr: Err.new,
+    );
+  }
+
+  @override
+  Future<Result<SwitchDevice>> setPulseConfig(
+    SwitchDevice device,
+    PulseConfig config,
+  ) async {
+    final res = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/pulse',
+      innerPayload: <String, dynamic>{
+        'pulse': config.enabled ? 'on' : 'off',
+        'pulseWidth': config.widthMs,
+      },
+    );
+    return res.fold(
+      onOk: (_) => Ok(device.copyWith(pulse: config, onlineLan: true)),
+      onErr: Err.new,
+    );
+  }
+
+  @override
+  Future<Result<SwitchDevice>> setStatusLed(
+    SwitchDevice device, {
+    required bool enabled,
+  }) async {
+    final res = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/sled',
+      innerPayload: <String, dynamic>{'sledOnline': enabled ? 'on' : 'off'},
+    );
+    return res.fold(
+      onOk: (_) => Ok(device.copyWith(sledOnline: enabled, onlineLan: true)),
+      onErr: Err.new,
+    );
+  }
+
+  @override
+  Future<Result<SwitchDevice>> setTimers(
+    SwitchDevice device,
+    List<ScheduledTimer> timers,
+  ) async {
+    final res = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/timers',
+      innerPayload: <String, dynamic>{
+        'timers': timers.map((t) => t.toZeroconfJson()).toList(),
+      },
+    );
+    return res.fold(
+      onOk: (_) => Ok(device.copyWith(timers: timers, onlineLan: true)),
+      onErr: Err.new,
+    );
+  }
+
+  @override
+  Future<Result<void>> updateSwitchWifi(
+    SwitchDevice device, {
+    required String ssid,
+    required String password,
+  }) async {
+    final res = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/wifi',
+      innerPayload: <String, dynamic>{
+        'ssid': ssid,
+        'password': password,
+      },
+    );
+    return res.fold(
+      onOk: (_) => const Ok(null),
+      onErr: Err.new,
+    );
+  }
+
+  @override
+  Future<Result<void>> triggerVerifiedLocalOta(
+    SwitchDevice device, {
+    required Uri firmwareUrl,
+    required String sha256Hex,
+  }) async {
+    final unlockRes = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/ota_unlock',
+      innerPayload: const <String, dynamic>{},
+    );
+    if (unlockRes case Err(:final failure)) {
+      return Err(failure);
+    }
+
+    final flashRes = await _postZeroconf(
+      device: device,
+      endpoint: '/zeroconf/ota_flash',
+      innerPayload: <String, dynamic>{
+        'downloadUrl': firmwareUrl.toString(),
+        'url': firmwareUrl.toString(),
+        'sha256sum': sha256Hex,
+        'sha256': sha256Hex,
+      },
+      timeout: const Duration(seconds: 25),
+    );
+
+    return flashRes.fold(
+      onOk: (_) => const Ok(null),
+      onErr: Err.new,
+    );
+  }
+
+  Future<Result<Map<String, dynamic>>> _postZeroconf({
+    required SwitchDevice device,
+    required String endpoint,
+    required Map<String, dynamic> innerPayload,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (device.hostIp.trim().isEmpty) {
+      return const Err(
+        TransportFailure('Switch LAN IP address is unknown — run LAN discovery first.'),
+      );
+    }
+
+    final sequenceStr = DateTime.now().millisecondsSinceEpoch.toString();
+    final innerJsonStr = jsonEncode(innerPayload);
+    final useEncryption = device.hasDeviceKey && (device.encryptedLan || device.hasDeviceKey);
+
+    Map<String, dynamic> requestEnvelope;
+    if (useEncryption) {
+      final ivB64 = ZeroconfCrypto.generateRandomIvBase64();
+      final encRes = ZeroconfCrypto.encryptZeroconfPayload(
+        deviceKey: device.deviceKey,
+        ivBase64: ivB64,
+        plainJson: innerJsonStr,
+      );
+      if (encRes case Err(:final failure)) {
+        return Err(failure);
+      }
+      requestEnvelope = <String, dynamic>{
+        'sequence': sequenceStr,
+        'deviceid': device.deviceId,
+        'selfApikey': device.selfApiKey,
+        'iv': ivB64,
+        'encrypt': true,
+        'data': encRes.valueOrNull!,
+      };
+    } else {
+      requestEnvelope = <String, dynamic>{
+        'sequence': sequenceStr,
+        'deviceid': device.deviceId,
+        'selfApikey': device.selfApiKey,
+        'encrypt': false,
+        'data': innerPayload,
+      };
+    }
+
+    if (!_isPrivateLanHost(device.hostIp)) {
+      return Err(
+        ValidationFailure(
+          'Refusing cleartext Zeroconf HTTP to non-local host: ${device.hostIp}.',
+        ),
+      );
+    }
+
+    try {
+      final uri = Uri.http('${device.hostIp}:${device.port}', endpoint);
+      final response = await _http
+          .post(
+            uri,
+            headers: const <String, String>{
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: jsonEncode(requestEnvelope),
+          )
+          .timeout(timeout);
+
+      if (response.statusCode != 200) {
+        return Err(
+          TransportFailure('POST $endpoint returned HTTP ${response.statusCode}.'),
+        );
+      }
+
+      final respMap = _tryDecodeMap(response.body);
+      if (respMap == null) {
+        return const Err(TransportFailure('Malformed JSON response from switch.'));
+      }
+
+      final errCode = respMap['error'];
+      if (errCode != null && errCode != 0) {
+        return Err(
+          TransportFailure(
+            'Switch returned Zeroconf error=$errCode on $endpoint (verify deviceKey if error=401/400).',
+          ),
+        );
+      }
+
+      final rawDataField = respMap['data'];
+      if (respMap['encrypt'] == true &&
+          rawDataField is String &&
+          rawDataField.isNotEmpty) {
+        final respIv = respMap['iv']?.toString() ?? '';
+        final decRes = ZeroconfCrypto.decryptZeroconfPayload(
+          deviceKey: device.deviceKey,
+          ivBase64: respIv,
+          dataBase64: rawDataField,
+        );
+        return switch (decRes) {
+          Ok(:final value) =>
+            Ok(_tryDecodeMap(value) ?? const <String, dynamic>{}),
+          Err(:final failure) => Err(failure),
+        };
+      }
+
+      if (rawDataField is Map<String, dynamic>) {
+        return Ok(rawDataField);
+      }
+      if (rawDataField is String && rawDataField.isNotEmpty) {
+        return Ok(_tryDecodeMap(rawDataField) ?? const <String, dynamic>{});
+      }
+      return const Ok(<String, dynamic>{});
+    } catch (e) {
+      return Err(TransportFailure('LAN HTTP error on $endpoint: $e'));
+    }
+  }
+
+  static SwitchDevice _applyInfoJson(
+    SwitchDevice current,
+    Map<String, dynamic> data,
+  ) {
+    var relayOn = current.relayOn;
+    if (data['switch'] is String) {
+      relayOn = (data['switch'] as String).toLowerCase() == 'on';
+    } else if (data['switches'] is List && (data['switches'] as List).isNotEmpty) {
+      final first = (data['switches'] as List).first;
+      if (first is Map && first['switch'] != null) {
+        relayOn = first['switch'].toString().toLowerCase() == 'on';
+      }
+    }
+
+    final startup = data['startup'] != null
+        ? StartupMode.fromWire(data['startup'].toString())
+        : current.startupMode;
+
+    final pulseEnabled = data['pulse'] != null
+        ? data['pulse'].toString().toLowerCase() == 'on'
+        : current.pulse.enabled;
+    final pulseWidth = int.tryParse('${data['pulseWidth'] ?? ''}') ??
+        current.pulse.widthMs;
+
+    final sledOnline = data['sledOnline'] != null
+        ? data['sledOnline'].toString().toLowerCase() == 'on'
+        : current.sledOnline;
+
+    final rssi = int.tryParse('${data['rssi'] ?? data['signalStrength'] ?? ''}') ??
+        current.rssiDbm;
+
+    PowerTelemetry? telemetry = current.telemetry;
+    if (data.containsKey('power') || data.containsKey('voltage')) {
+      telemetry = PowerTelemetry(
+        voltageV: _parseDoubleFlexible(data['voltage']),
+        currentA: _parseDoubleFlexible(data['current']),
+        activePowerW: _parseDoubleFlexible(data['power']),
+        dayKwh: _parseDoubleFlexible(data['dayKwh']),
+        monthKwh: _parseDoubleFlexible(data['monthKwh']),
+      );
+    }
+
+    return current.copyWith(
+      relayOn: relayOn,
+      startupMode: startup,
+      pulse: PulseConfig(enabled: pulseEnabled, widthMs: pulseWidth),
+      sledOnline: sledOnline,
+      rssiDbm: rssi,
+      ssid: data['ssid']?.toString() ?? current.ssid,
+      firmwareVersion: data['fwVersion']?.toString() ?? current.firmwareVersion,
+      telemetry: telemetry,
+      onlineLan: true,
+    );
+  }
+
+  static double _parseDoubleFlexible(Object? v) {
+    if (v == null) return 0.0;
+    if (v is num) return v.toDouble();
+    final parsed = double.tryParse(v.toString());
+    if (parsed == null) return 0.0;
+    // Some UIID 32 firmwares scale CSE7766 integers by 100 (e.g. "22050" -> 220.50 V)
+    return parsed > 1000 ? parsed / 100.0 : parsed;
+  }
+
+  static String? _extractIdFromPtr(String domainName) {
+    final match = RegExp(
+      r'(?:iot|device|switch)_([0-9a-fA-F]{6,16})',
+      caseSensitive: false,
+    ).firstMatch(domainName);
+    return match?.group(1);
+  }
+
+  static Map<String, dynamic>? _tryDecodeMap(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Restricts local `:8081/zeroconf/*` HTTP calls strictly to RFC1918 private
+  /// LAN IPv4 addresses, link-local `169.254.*`, loopback, or `.local` mDNS names.
+  static bool _isPrivateLanHost(String rawHost) {
+    final host = rawHost.trim().toLowerCase();
+    if (host.isEmpty) return false;
+    if (host == 'localhost' || host.endsWith('.local') || host.endsWith('.local.')) {
+      return true;
+    }
+    final parts = host.split('.');
+    if (parts.length != 4) return false;
+    final octets = <int>[];
+    for (final p in parts) {
+      final v = int.tryParse(p);
+      if (v == null || v < 0 || v > 255) return false;
+      octets.add(v);
+    }
+    final a = octets[0];
+    final b = octets[1];
+    if (a == 10 || a == 127) return true;
+    if (a == 192 && b == 168) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 169 && b == 254) return true;
+    return false;
+  }
+}

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>IoT.App</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>iot_app</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Permite detectar y configurar dispositivos inteligentes cercanos por Bluetooth.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Permite descubrir y controlar dispositivos inteligentes conectados a tu red Wi-Fi.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_iot._tcp</string>
+		<string>_http._tcp</string>
+		<string>_matterc._udp</string>
+		<string>_matter._tcp</string>
+	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Permite identificar tu red Wi-Fi de 2.4 GHz durante la vinculación de equipos inteligentes.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Permite escanear códigos QR de vinculación de equipos inteligentes.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>Permite leer etiquetas NFC para configurar dispositivos y ejecutar escenas.</string>
+</dict>
+</plist>
+
