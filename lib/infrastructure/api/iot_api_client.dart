@@ -935,9 +935,14 @@ final class IotApiClient {
     required String deviceId,
     required String commandName,
     Map<String, dynamic>? payload,
+    String? clientRequestId,
+    bool allowOfflineQueueing = false,
   }) async {
     try {
-      final idempotencyKey = _generateUuidV4();
+      final idempotencyKey =
+          (clientRequestId != null && clientRequestId.trim().isNotEmpty)
+              ? clientRequestId.trim()
+              : _generateUuidV4();
       final res = await _sendAuthorized(
         (headers) => _http.post(
           _uri('/devices/$deviceId/commands'),
@@ -945,6 +950,8 @@ final class IotApiClient {
           body: jsonEncode(<String, dynamic>{
             'commandName': commandName,
             'payloadJson': payload != null ? jsonEncode(payload) : null,
+            'clientRequestId': idempotencyKey,
+            'allowOfflineQueueing': allowOfflineQueueing,
           }),
         ),
         extraHeaders: <String, String>{'Idempotency-Key': idempotencyKey},
@@ -953,9 +960,80 @@ final class IotApiClient {
         return Err(TransportFailure(_extractErrorMessage(res)));
       }
       final decoded = _decodeJsonObject(res.body);
-      return Ok((decoded?['commandId'] ?? idempotencyKey).toString());
+      return Ok(
+        (decoded?['commandId'] ?? decoded?['id'] ?? idempotencyKey).toString(),
+      );
     } catch (e) {
       return Err(TransportFailure('No se pudo enviar la acción: $e'));
+    }
+  }
+
+  Future<Result<DeviceFirmwareAvailability>> getAvailableDeviceFirmware(
+    String deviceId,
+  ) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.get(
+          _uri('/firmware/devices/$deviceId/available'),
+          headers: headers,
+        ),
+      );
+      if (res.statusCode != 200) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      if (decoded == null) {
+        return Ok(
+          DeviceFirmwareAvailability(
+            deviceId: deviceId,
+            currentVersion: '',
+            updateAvailable: false,
+          ),
+        );
+      }
+      return Ok(DeviceFirmwareAvailability.fromJson(decoded));
+    } catch (e) {
+      return Err(
+        TransportFailure('No se pudo verificar disponibilidad de software: $e'),
+      );
+    }
+  }
+
+  Future<Result<void>> applyAvailableDeviceFirmware(String deviceId) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.post(
+          _uri('/firmware/devices/$deviceId/apply-available'),
+          headers: headers,
+        ),
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      return const Ok(null);
+    } catch (e) {
+      return Err(
+        TransportFailure('No se pudo iniciar la actualización del equipo: $e'),
+      );
+    }
+  }
+
+  Future<Result<Map<String, dynamic>>> getDeviceOtaStatus(
+    String deviceId,
+  ) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.get(
+          _uri('/firmware/devices/$deviceId/status'),
+          headers: headers,
+        ),
+      );
+      if (res.statusCode != 200) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      return Ok(_decodeJsonObject(res.body) ?? const <String, dynamic>{});
+    } catch (e) {
+      return Err(TransportFailure('Error al consultar estado OTA: $e'));
     }
   }
 

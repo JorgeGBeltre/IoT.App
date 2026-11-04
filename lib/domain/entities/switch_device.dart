@@ -475,6 +475,7 @@ final class SwitchDevice {
     this.ssid,
     this.lanProof,
     this.sequence = 0,
+    this.stateVersion = 0,
     this.timers = const <ScheduledTimer>[],
     this.telemetry,
     this.onlineLan = false,
@@ -501,6 +502,7 @@ final class SwitchDevice {
   final String? ssid;
   final String? lanProof;
   final int sequence;
+  final int stateVersion;
   final List<ScheduledTimer> timers;
   final PowerTelemetry? telemetry;
   final bool onlineLan;
@@ -567,6 +569,7 @@ final class SwitchDevice {
     String? ssid,
     String? lanProof,
     int? sequence,
+    int? stateVersion,
     List<ScheduledTimer>? timers,
     PowerTelemetry? telemetry,
     bool? onlineLan,
@@ -593,6 +596,7 @@ final class SwitchDevice {
       ssid: ssid ?? this.ssid,
       lanProof: lanProof ?? this.lanProof,
       sequence: sequence ?? this.sequence,
+      stateVersion: stateVersion ?? this.stateVersion,
       timers: timers ?? this.timers,
       telemetry: telemetry ?? this.telemetry,
       onlineLan: onlineLan ?? this.onlineLan,

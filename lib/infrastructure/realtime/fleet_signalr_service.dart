@@ -68,6 +68,50 @@ final class RealtimeAlertEvent {
   final DateTime timestamp;
 }
 
+/// SignalR real-time command status event (`CommandStatusUpdated`).
+final class RealtimeCommandStatusEvent {
+  const RealtimeCommandStatusEvent({
+    required this.commandId,
+    required this.deviceId,
+    required this.status,
+    required this.timestamp,
+    this.resultJson,
+  });
+
+  final String commandId;
+  final String deviceId;
+  final String status;
+  final String? resultJson;
+  final DateTime timestamp;
+}
+
+/// SignalR real-time OTA progress event (`DeviceOtaProgressUpdated`).
+final class RealtimeOtaProgressEvent {
+  const RealtimeOtaProgressEvent({
+    required this.chipId,
+    required this.status,
+    required this.percentage,
+    required this.completed,
+    required this.timestamp,
+    this.deviceId,
+    this.version,
+    this.currentChunk = 0,
+    this.totalChunks = 0,
+    this.errorMessage,
+  });
+
+  final String? deviceId;
+  final String chipId;
+  final String? version;
+  final int currentChunk;
+  final int totalChunks;
+  final int percentage;
+  final String status;
+  final bool completed;
+  final String? errorMessage;
+  final DateTime timestamp;
+}
+
 typedef WebSocketChannelFactory = WebSocketChannel Function(Uri uri);
 
 /// Implements ASP.NET Core SignalR JSON Hub Protocol v1 (`\x1e` framing) against
@@ -94,6 +138,10 @@ final class FleetSignalRService {
       StreamController<RealtimeStatusEvent>.broadcast();
   final StreamController<RealtimeAlertEvent> _alertCtrl =
       StreamController<RealtimeAlertEvent>.broadcast();
+  final StreamController<RealtimeCommandStatusEvent> _commandCtrl =
+      StreamController<RealtimeCommandStatusEvent>.broadcast();
+  final StreamController<RealtimeOtaProgressEvent> _otaCtrl =
+      StreamController<RealtimeOtaProgressEvent>.broadcast();
   final StreamController<bool> _connectionStateCtrl =
       StreamController<bool>.broadcast();
 
@@ -118,6 +166,9 @@ final class FleetSignalRService {
       _telemetryCtrl.stream;
   Stream<RealtimeStatusEvent> get onDeviceStatusUpdated => _statusCtrl.stream;
   Stream<RealtimeAlertEvent> get onDeviceAlertReceived => _alertCtrl.stream;
+  Stream<RealtimeCommandStatusEvent> get onCommandStatusUpdated =>
+      _commandCtrl.stream;
+  Stream<RealtimeOtaProgressEvent> get onOtaProgressUpdated => _otaCtrl.stream;
   Stream<bool> get onConnectionChanged => _connectionStateCtrl.stream;
 
   Future<void> connect({
@@ -126,6 +177,14 @@ final class FleetSignalRService {
     required String tenantId,
     bool skipNegotiation = false,
   }) async {
+    if (_isConnected &&
+        !_manuallyStopped &&
+        _channel != null &&
+        _lastServerOrigin == serverOrigin &&
+        _lastToken == accessToken &&
+        _lastTenantId == tenantId) {
+      return;
+    }
     _manuallyStopped = false;
     _lastServerOrigin = serverOrigin;
     _lastToken = accessToken;
@@ -311,6 +370,65 @@ final class FleetSignalRService {
             ),
           );
         }
+      case 'CommandStatusUpdated':
+        final cmdId = (payload['commandId'] ?? '').toString();
+        final status = (payload['status'] ?? '').toString();
+        final resultJson = payload['resultJson']?.toString();
+        final ts = DateTime.tryParse(
+              (payload['timestamp'] ?? payload['confirmedAt'] ?? '').toString(),
+            )?.toUtc() ??
+            DateTime.now().toUtc();
+        if (cmdId.isNotEmpty && !_commandCtrl.isClosed) {
+          _commandCtrl.add(
+            RealtimeCommandStatusEvent(
+              commandId: cmdId,
+              deviceId: deviceId,
+              status: status,
+              resultJson: resultJson,
+              timestamp: ts,
+            ),
+          );
+        }
+      case 'DeviceOtaProgressUpdated':
+      case 'OtaProgressUpdated':
+        final currentChunk = payload['currentChunk'] is num
+            ? (payload['currentChunk'] as num).toInt()
+            : (payload['lastChunkSent'] is num
+                ? (payload['lastChunkSent'] as num).toInt()
+                : 0);
+        final totalChunks = payload['totalChunks'] is num
+            ? (payload['totalChunks'] as num).toInt()
+            : 0;
+        final status = (payload['status'] ?? '').toString();
+        final pct = payload['percentage'] is num
+            ? (payload['percentage'] as num).round()
+            : (totalChunks > 0 ? ((currentChunk * 100) ~/ totalChunks) : 0);
+        final completed =
+            payload['completed'] == true || status == 'Completed' || pct >= 100;
+        final errMsg = payload['errorMessage']?.toString();
+        final ts = DateTime.tryParse(
+              (payload['timestamp'] ?? '').toString(),
+            )?.toUtc() ??
+            DateTime.now().toUtc();
+        if (!_otaCtrl.isClosed) {
+          _otaCtrl.add(
+            RealtimeOtaProgressEvent(
+              deviceId: deviceId.isNotEmpty ? deviceId : null,
+              chipId: chipId,
+              version: payload['version']?.toString(),
+              currentChunk: currentChunk,
+              totalChunks: totalChunks,
+              percentage: pct.clamp(0, 100),
+              status: status.isNotEmpty
+                  ? status
+                  : (completed ? 'Completed' : 'InProgress'),
+              completed: completed,
+              errorMessage:
+                  (errMsg != null && errMsg.trim().isNotEmpty) ? errMsg : null,
+              timestamp: ts,
+            ),
+          );
+        }
     }
   }
 
@@ -424,6 +542,8 @@ final class FleetSignalRService {
     await _telemetryCtrl.close();
     await _statusCtrl.close();
     await _alertCtrl.close();
+    await _commandCtrl.close();
+    await _otaCtrl.close();
     await _connectionStateCtrl.close();
   }
 }

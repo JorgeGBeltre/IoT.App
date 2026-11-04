@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -19,6 +21,7 @@ final class PlatformFleetController extends ChangeNotifier {
     required IotApiClient apiClient,
     required FleetSignalRService realtimeService,
     SwitchFleetController? localSwitchController,
+    this.commandConfirmationTimeout = const Duration(seconds: 8),
   })  : _apiClient = apiClient,
         _realtime = realtimeService,
         _localSwitches = localSwitchController {
@@ -29,6 +32,7 @@ final class PlatformFleetController extends ChangeNotifier {
   final IotApiClient _apiClient;
   final FleetSignalRService _realtime;
   final SwitchFleetController? _localSwitches;
+  final Duration commandConfirmationTimeout;
 
   final List<StreamSubscription<dynamic>> _subs =
       <StreamSubscription<dynamic>>[];
@@ -36,6 +40,21 @@ final class PlatformFleetController extends ChangeNotifier {
   List<PlatformDevice> _cloudDevices = const <PlatformDevice>[];
   final Set<String> _busyDeviceIds = <String>{};
   final List<RealtimeAlertEvent> _recentAlerts = <RealtimeAlertEvent>[];
+  final Map<String, int> _highestStateVersionByDevice = <String, int>{};
+  final Map<String, DateTime> _lastRealtimeUpdateByDevice =
+      <String, DateTime>{};
+  final Map<String, List<ScheduledTimer>> _explicitTimersByDeviceId =
+      <String, List<ScheduledTimer>>{};
+  final Map<String, CommandLifecycleState> _commandStatesByDevice =
+      <String, CommandLifecycleState>{};
+  final Map<String, Map<String, Object?>> _preCommandMetricsByDevice =
+      <String, Map<String, Object?>>{};
+  final Map<String, Timer> _commandTimeoutTimers = <String, Timer>{};
+  final Map<String, DeviceFirmwareAvailability> _firmwareAvailabilityByDevice =
+      <String, DeviceFirmwareAvailability>{};
+  final Map<String, DeviceOtaProgressState> _otaProgressByDevice =
+      <String, DeviceOtaProgressState>{};
+
   bool _isLoading = false;
   bool _realtimeConnected = false;
   bool _isSyncingToLocal = false;
@@ -46,6 +65,15 @@ final class PlatformFleetController extends ChangeNotifier {
   AppFailure? get lastError => _lastError;
   List<RealtimeAlertEvent> get recentAlerts =>
       List<RealtimeAlertEvent>.unmodifiable(_recentAlerts);
+
+  CommandLifecycleState? commandStateFor(String deviceId) =>
+      _commandStatesByDevice[deviceId];
+
+  DeviceFirmwareAvailability? firmwareAvailabilityFor(String deviceId) =>
+      _firmwareAvailabilityByDevice[deviceId];
+
+  DeviceOtaProgressState? otaProgressFor(String deviceId) =>
+      _otaProgressByDevice[deviceId];
 
   /// Merged list of cloud devices enriched with local LAN status when matching
   /// by `chipId`/`deviceId`, plus any LAN-only switches not yet synced.
@@ -124,9 +152,17 @@ final class PlatformFleetController extends ChangeNotifier {
   }
 
   Future<void> unbindSession() async {
+    _cancelAllCommandTimers();
     await _realtime.disconnect();
     _cloudDevices = const <PlatformDevice>[];
     _recentAlerts.clear();
+    _highestStateVersionByDevice.clear();
+    _lastRealtimeUpdateByDevice.clear();
+    _explicitTimersByDeviceId.clear();
+    _commandStatesByDevice.clear();
+    _preCommandMetricsByDevice.clear();
+    _firmwareAvailabilityByDevice.clear();
+    _otaProgressByDevice.clear();
     _lastError = null;
     notifyListeners();
   }
@@ -137,26 +173,60 @@ final class PlatformFleetController extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
 
-    final cloudFuture = _apiClient.getDevices();
-    final lanFuture = _localSwitches?.discoverAndRefresh();
-
-    final cloudRes = await cloudFuture;
-    if (lanFuture != null) {
-      await lanFuture;
+    final refreshStartedAt = DateTime.now().toUtc();
+    if (_localSwitches != null) {
+      // Non-blocking LAN scan so mDNS discovery never stalls Cloud loading or
+      // races with user switch commands.
+      unawaited(_localSwitches.discoverAndRefresh());
     }
+
+    final cloudRes = await _apiClient.getDevices();
 
     cloudRes.fold(
       onOk: (list) {
-        final existingTimersById = <String, List<ScheduledTimer>>{
-          for (final prev in _cloudDevices)
-            if (prev.timers.isNotEmpty) prev.id: prev.timers,
+        final prevById = <String, PlatformDevice>{
+          for (final prev in _cloudDevices) prev.id: prev,
         };
-        _cloudDevices = <PlatformDevice>[
-          for (final item in list)
-            existingTimersById.containsKey(item.id) && item.timers.isEmpty
-                ? item.copyWith(timers: existingTimersById[item.id])
-                : item,
-        ];
+        final reconciled = <PlatformDevice>[];
+        for (final item in list) {
+          final prev = prevById[item.id];
+          final prevVer =
+              _highestStateVersionByDevice[item.id] ?? prev?.stateVersion ?? 0;
+          final incomingVer = item.stateVersion;
+          final hasNewerRealtime = _lastRealtimeUpdateByDevice[item.id]
+                  ?.isAfter(refreshStartedAt) ??
+              false;
+          final inFlight =
+              _commandStatesByDevice[item.id]?.phase.isInFlight ?? false;
+          final keepPrevMetrics = prev != null &&
+              (inFlight ||
+                  hasNewerRealtime ||
+                  (prevVer > 0 && incomingVer < prevVer));
+
+          final mergedMetrics = keepPrevMetrics
+              ? <String, Object?>{
+                  ...item.latestMetrics,
+                  ...prev.latestMetrics,
+                }
+              : item.latestMetrics;
+
+          final resolvedTimers = _explicitTimersByDeviceId.containsKey(item.id)
+              ? _explicitTimersByDeviceId[item.id]!
+              : (item.timers.isNotEmpty
+                  ? item.timers
+                  : (prev?.timers ?? const <ScheduledTimer>[]));
+
+          final resolved = item.copyWith(
+            latestMetrics: mergedMetrics,
+            timers: resolvedTimers,
+          );
+          final maxVer = max(prevVer, resolved.stateVersion);
+          if (maxVer > 0) {
+            _highestStateVersionByDevice[item.id] = maxVer;
+          }
+          reconciled.add(resolved);
+        }
+        _cloudDevices = reconciled;
         _syncSwitchesToLocal();
       },
       onErr: (f) => _lastError = f,
@@ -179,6 +249,12 @@ final class PlatformFleetController extends ChangeNotifier {
     } else {
       next.insert(0, device);
     }
+    if (device.stateVersion > 0) {
+      _highestStateVersionByDevice[device.id] = max(
+        _highestStateVersionByDevice[device.id] ?? 0,
+        device.stateVersion,
+      );
+    }
     _cloudDevices = next;
     _syncSwitchesToLocal();
     notifyListeners();
@@ -188,25 +264,66 @@ final class PlatformFleetController extends ChangeNotifier {
     PlatformDevice device, {
     int channel = 1,
   }) async {
-    final currentlyOn = device.isChannelOn(channel);
+    final current = findById(device.id) ?? device;
+    final currentlyOn = current.isChannelOn(channel);
     final targetState = !currentlyOn;
+    final clientRequestId = _generateCorrelationId();
+
     _busyDeviceIds.add(device.id);
+    _savePreCommandSnapshot(device.id);
+    _setCommandState(
+      CommandLifecycleState(
+        deviceId: device.id,
+        commandId: clientRequestId,
+        channel: channel,
+        desiredState: targetState,
+        phase: CommandExecutionPhase.sending,
+        updatedAt: DateTime.now().toUtc(),
+      ),
+    );
+    // Apply immediate optimistic Desired State preview; reconciled against
+    // authoritative hardware Reported State on ACK / Telemetry / Failure.
+    _applyOptimisticChannelState(device.id, channel, targetState);
     notifyListeners();
 
     try {
-      var lanSucceeded = false;
-      if (device.localSwitch != null &&
+      final isCloudDevice = _isCloudManagedDevice(device);
+
+      if (!isCloudDevice &&
+          device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null) {
-        final lanRes = await _localSwitches.toggleRelay(
+        final lanRes = await _localSwitches.setChannelState(
           device.localSwitch!,
           channel: channel,
+          turnOn: targetState,
         );
-        lanSucceeded = lanRes.isOk;
-        if (lanSucceeded && !_looksLikeUuid(device.id)) {
-          _applyOptimisticChannelState(device.id, channel, targetState);
+        if (lanRes.isOk) {
+          _setCommandState(
+            CommandLifecycleState(
+              deviceId: device.id,
+              commandId: clientRequestId,
+              channel: channel,
+              desiredState: targetState,
+              phase: CommandExecutionPhase.confirmed,
+              updatedAt: DateTime.now().toUtc(),
+            ),
+          );
           return const Ok(null);
         }
+        _revertPreCommandSnapshot(device.id);
+        _setCommandState(
+          CommandLifecycleState(
+            deviceId: device.id,
+            commandId: clientRequestId,
+            channel: channel,
+            desiredState: targetState,
+            phase: CommandExecutionPhase.error,
+            errorMessage: lanRes.failureOrNull?.toString(),
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+        return Err(lanRes.failureOrNull!);
       }
 
       final cmdName = device.channelCount > 1 ? 'set_channel' : 'set_switch';
@@ -220,13 +337,74 @@ final class PlatformFleetController extends ChangeNotifier {
         deviceId: device.id,
         commandName: cmdName,
         payload: payload,
+        clientRequestId: clientRequestId,
+        allowOfflineQueueing: false,
       );
-      if (res.isOk || lanSucceeded) {
-        _applyOptimisticChannelState(device.id, channel, targetState);
+
+      if (res case Ok(:final value)) {
+        final serverCommandId = value.isNotEmpty ? value : clientRequestId;
+        _setCommandState(
+          CommandLifecycleState(
+            deviceId: device.id,
+            commandId: serverCommandId,
+            channel: channel,
+            desiredState: targetState,
+            phase: CommandExecutionPhase.executing,
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+        _armCommandConfirmationTimeout(
+          deviceId: device.id,
+          commandId: serverCommandId,
+        );
         return const Ok(null);
       }
-      _lastError = res.failureOrNull;
-      return Err(res.failureOrNull!);
+
+      // Single-transport fallback: ONLY try local LAN if Cloud transport itself
+      // was unreachable (never when Cloud already accepted and published MQTT).
+      final failure = res.failureOrNull!;
+      final canFallbackLan = (failure is TransportFailure ||
+              failure is TimeoutFailure) &&
+          device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null;
+
+      if (canFallbackLan) {
+        final lanRes = await _localSwitches.setChannelState(
+          device.localSwitch!,
+          channel: channel,
+          turnOn: targetState,
+        );
+        if (lanRes.isOk) {
+          _applyOptimisticChannelState(device.id, channel, targetState);
+          _setCommandState(
+            CommandLifecycleState(
+              deviceId: device.id,
+              commandId: clientRequestId,
+              channel: channel,
+              desiredState: targetState,
+              phase: CommandExecutionPhase.confirmed,
+              updatedAt: DateTime.now().toUtc(),
+            ),
+          );
+          return const Ok(null);
+        }
+      }
+
+      _revertPreCommandSnapshot(device.id);
+      _lastError = failure;
+      _setCommandState(
+        CommandLifecycleState(
+          deviceId: device.id,
+          commandId: clientRequestId,
+          channel: channel,
+          desiredState: targetState,
+          phase: CommandExecutionPhase.error,
+          errorMessage: failure.toString(),
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+      return Err(failure);
     } finally {
       _busyDeviceIds.remove(device.id);
       notifyListeners();
@@ -237,23 +415,56 @@ final class PlatformFleetController extends ChangeNotifier {
     PlatformDevice device, {
     required bool turnOn,
   }) async {
+    final clientRequestId = _generateCorrelationId();
     _busyDeviceIds.add(device.id);
+    _savePreCommandSnapshot(device.id);
+    _setCommandState(
+      CommandLifecycleState(
+        deviceId: device.id,
+        commandId: clientRequestId,
+        desiredState: turnOn,
+        phase: CommandExecutionPhase.sending,
+        updatedAt: DateTime.now().toUtc(),
+      ),
+    );
+    _applyOptimisticAllChannelsState(device.id, turnOn);
     notifyListeners();
 
     try {
-      var lanSucceeded = false;
-      if (device.localSwitch != null &&
+      final isCloudDevice = _isCloudManagedDevice(device);
+
+      if (!isCloudDevice &&
+          device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null) {
         final lanRes = await _localSwitches.setAllChannels(
           device.localSwitch!,
           turnOn: turnOn,
         );
-        lanSucceeded = lanRes.isOk;
-        if (lanSucceeded && !_looksLikeUuid(device.id)) {
-          _applyOptimisticAllChannelsState(device.id, turnOn);
+        if (lanRes.isOk) {
+          _setCommandState(
+            CommandLifecycleState(
+              deviceId: device.id,
+              commandId: clientRequestId,
+              desiredState: turnOn,
+              phase: CommandExecutionPhase.confirmed,
+              updatedAt: DateTime.now().toUtc(),
+            ),
+          );
           return const Ok(null);
         }
+        _revertPreCommandSnapshot(device.id);
+        _setCommandState(
+          CommandLifecycleState(
+            deviceId: device.id,
+            commandId: clientRequestId,
+            desiredState: turnOn,
+            phase: CommandExecutionPhase.error,
+            errorMessage: lanRes.failureOrNull?.toString(),
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+        return Err(lanRes.failureOrNull!);
       }
 
       final res = await _apiClient.sendCommand(
@@ -263,13 +474,68 @@ final class PlatformFleetController extends ChangeNotifier {
           'state': turnOn ? 'ON' : 'OFF',
           'switch': turnOn ? 'on' : 'off',
         },
+        clientRequestId: clientRequestId,
+        allowOfflineQueueing: false,
       );
-      if (res.isOk || lanSucceeded) {
-        _applyOptimisticAllChannelsState(device.id, turnOn);
+
+      if (res case Ok(:final value)) {
+        final serverCommandId = value.isNotEmpty ? value : clientRequestId;
+        _setCommandState(
+          CommandLifecycleState(
+            deviceId: device.id,
+            commandId: serverCommandId,
+            desiredState: turnOn,
+            phase: CommandExecutionPhase.executing,
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+        _armCommandConfirmationTimeout(
+          deviceId: device.id,
+          commandId: serverCommandId,
+        );
         return const Ok(null);
       }
-      _lastError = res.failureOrNull;
-      return Err(res.failureOrNull!);
+
+      final failure = res.failureOrNull!;
+      final canFallbackLan = (failure is TransportFailure ||
+              failure is TimeoutFailure) &&
+          device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null;
+
+      if (canFallbackLan) {
+        final lanRes = await _localSwitches.setAllChannels(
+          device.localSwitch!,
+          turnOn: turnOn,
+        );
+        if (lanRes.isOk) {
+          _applyOptimisticAllChannelsState(device.id, turnOn);
+          _setCommandState(
+            CommandLifecycleState(
+              deviceId: device.id,
+              commandId: clientRequestId,
+              desiredState: turnOn,
+              phase: CommandExecutionPhase.confirmed,
+              updatedAt: DateTime.now().toUtc(),
+            ),
+          );
+          return const Ok(null);
+        }
+      }
+
+      _revertPreCommandSnapshot(device.id);
+      _lastError = failure;
+      _setCommandState(
+        CommandLifecycleState(
+          deviceId: device.id,
+          commandId: clientRequestId,
+          desiredState: turnOn,
+          phase: CommandExecutionPhase.error,
+          errorMessage: failure.toString(),
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+      return Err(failure);
     } finally {
       _busyDeviceIds.remove(device.id);
       notifyListeners();
@@ -283,25 +549,18 @@ final class PlatformFleetController extends ChangeNotifier {
     _busyDeviceIds.add(device.id);
     notifyListeners();
     try {
-      var lanOk = false;
-      if (device.localSwitch != null &&
-          device.localSwitch!.onlineLan &&
-          _localSwitches != null) {
-        final r = await _localSwitches.setStartupMode(device.localSwitch!, mode);
-        lanOk = r.isOk;
-      }
-
       if (_looksLikeUuid(device.id)) {
         final cloudRes = await _apiClient.sendCommand(
           deviceId: device.id,
           commandName: 'startup:${mode.wireValue}',
+          allowOfflineQueueing: false,
         );
-        if (cloudRes.isOk || lanOk) {
+        if (cloudRes.isOk) {
           _applyOptimisticMetricPatch(
             device.id,
             <String, Object?>{'startup': mode.wireValue},
           );
-          if (_localSwitches != null && !lanOk) {
+          if (_localSwitches != null) {
             final mirrored = _localSwitches.findById(device.chipId);
             if (mirrored != null) {
               _localSwitches.upsertProvisionedSwitch(
@@ -311,10 +570,28 @@ final class PlatformFleetController extends ChangeNotifier {
           }
           return const Ok(null);
         }
+        if (device.localSwitch != null &&
+            device.localSwitch!.onlineLan &&
+            _localSwitches != null) {
+          final lanRes =
+              await _localSwitches.setStartupMode(device.localSwitch!, mode);
+          if (lanRes.isOk) {
+            _applyOptimisticMetricPatch(
+              device.id,
+              <String, Object?>{'startup': mode.wireValue},
+            );
+            return const Ok(null);
+          }
+        }
         return Err(cloudRes.failureOrNull!);
       }
 
-      if (lanOk) return const Ok(null);
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final r = await _localSwitches.setStartupMode(device.localSwitch!, mode);
+        if (r.isOk) return const Ok(null);
+      }
       return const Err(
         TransportFailure('No se pudo actualizar el estado de arranque.'),
       );
@@ -331,24 +608,15 @@ final class PlatformFleetController extends ChangeNotifier {
     _busyDeviceIds.add(device.id);
     notifyListeners();
     try {
-      var lanOk = false;
-      if (device.localSwitch != null &&
-          device.localSwitch!.onlineLan &&
-          _localSwitches != null) {
-        final r =
-            await _localSwitches.setPulseConfig(device.localSwitch!, config);
-        lanOk = r.isOk;
-      }
-
       if (_looksLikeUuid(device.id)) {
-        final wireCmd = config.enabled
-            ? 'pulse:on,${config.widthMs}'
-            : 'pulse:off';
+        final wireCmd =
+            config.enabled ? 'pulse:on,${config.widthMs}' : 'pulse:off';
         final cloudRes = await _apiClient.sendCommand(
           deviceId: device.id,
           commandName: wireCmd,
+          allowOfflineQueueing: false,
         );
-        if (cloudRes.isOk || lanOk) {
+        if (cloudRes.isOk) {
           _applyOptimisticMetricPatch(
             device.id,
             <String, Object?>{
@@ -356,7 +624,7 @@ final class PlatformFleetController extends ChangeNotifier {
               'pulseWidth': config.widthMs,
             },
           );
-          if (_localSwitches != null && !lanOk) {
+          if (_localSwitches != null) {
             final mirrored = _localSwitches.findById(device.chipId);
             if (mirrored != null) {
               _localSwitches.upsertProvisionedSwitch(
@@ -366,10 +634,32 @@ final class PlatformFleetController extends ChangeNotifier {
           }
           return const Ok(null);
         }
+        if (device.localSwitch != null &&
+            device.localSwitch!.onlineLan &&
+            _localSwitches != null) {
+          final lanRes =
+              await _localSwitches.setPulseConfig(device.localSwitch!, config);
+          if (lanRes.isOk) {
+            _applyOptimisticMetricPatch(
+              device.id,
+              <String, Object?>{
+                'pulse': config.enabled ? 'on' : 'off',
+                'pulseWidth': config.widthMs,
+              },
+            );
+            return const Ok(null);
+          }
+        }
         return Err(cloudRes.failureOrNull!);
       }
 
-      if (lanOk) return const Ok(null);
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final r =
+            await _localSwitches.setPulseConfig(device.localSwitch!, config);
+        if (r.isOk) return const Ok(null);
+      }
       return const Err(
         TransportFailure('No se pudo guardar el modo pulso en el equipo.'),
       );
@@ -386,28 +676,18 @@ final class PlatformFleetController extends ChangeNotifier {
     _busyDeviceIds.add(device.id);
     notifyListeners();
     try {
-      var lanOk = false;
-      if (device.localSwitch != null &&
-          device.localSwitch!.onlineLan &&
-          _localSwitches != null) {
-        final r = await _localSwitches.setStatusLed(
-          device.localSwitch!,
-          enabled: enabled,
-        );
-        lanOk = r.isOk;
-      }
-
       if (_looksLikeUuid(device.id)) {
         final cloudRes = await _apiClient.sendCommand(
           deviceId: device.id,
           commandName: enabled ? 'sled:on' : 'sled:off',
+          allowOfflineQueueing: false,
         );
-        if (cloudRes.isOk || lanOk) {
+        if (cloudRes.isOk) {
           _applyOptimisticMetricPatch(
             device.id,
             <String, Object?>{'sledOnline': enabled ? 'on' : 'off'},
           );
-          if (_localSwitches != null && !lanOk) {
+          if (_localSwitches != null) {
             final mirrored = _localSwitches.findById(device.chipId);
             if (mirrored != null) {
               _localSwitches.upsertProvisionedSwitch(
@@ -417,10 +697,33 @@ final class PlatformFleetController extends ChangeNotifier {
           }
           return const Ok(null);
         }
+        if (device.localSwitch != null &&
+            device.localSwitch!.onlineLan &&
+            _localSwitches != null) {
+          final lanRes = await _localSwitches.setStatusLed(
+            device.localSwitch!,
+            enabled: enabled,
+          );
+          if (lanRes.isOk) {
+            _applyOptimisticMetricPatch(
+              device.id,
+              <String, Object?>{'sledOnline': enabled ? 'on' : 'off'},
+            );
+            return const Ok(null);
+          }
+        }
         return Err(cloudRes.failureOrNull!);
       }
 
-      if (lanOk) return const Ok(null);
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final r = await _localSwitches.setStatusLed(
+          device.localSwitch!,
+          enabled: enabled,
+        );
+        if (r.isOk) return const Ok(null);
+      }
       return const Err(
         TransportFailure('No se pudo actualizar el indicador luminoso.'),
       );
@@ -437,10 +740,6 @@ final class PlatformFleetController extends ChangeNotifier {
       await _localSwitches.refreshDevice(device.localSwitch!);
     }
     if (_looksLikeUuid(device.id)) {
-      await _apiClient.sendCommand(
-        deviceId: device.id,
-        commandName: 'status',
-      );
       await loadDeviceTimers(device);
     }
     await refreshDevices();
@@ -450,7 +749,8 @@ final class PlatformFleetController extends ChangeNotifier {
     PlatformDevice device,
   ) async {
     if (!_looksLikeUuid(device.id)) {
-      final local = device.localSwitch ?? _localSwitches?.findById(device.chipId);
+      final local =
+          device.localSwitch ?? _localSwitches?.findById(device.chipId);
       return Ok(local?.timers ?? device.timers);
     }
     final res = await _apiClient.getDeviceTimers(device.id);
@@ -467,15 +767,9 @@ final class PlatformFleetController extends ChangeNotifier {
     _busyDeviceIds.add(device.id);
     notifyListeners();
     try {
-      var lanOk = false;
-      if (device.localSwitch != null &&
-          device.localSwitch!.onlineLan &&
-          _localSwitches != null) {
-        final lanRes =
-            await _localSwitches.setTimers(device.localSwitch!, timers);
-        lanOk = lanRes.isOk;
-      }
-
+      // Single authoritative mutation: update timer definitions ONLY (never
+      // touches relay state). Cloud API persists to PostgreSQL and syncs to
+      // ESP32 over MQTT; fall back to LAN only when Cloud is unreachable.
       if (_looksLikeUuid(device.id)) {
         final cloudRes = await _apiClient.updateDeviceTimers(
           deviceId: device.id,
@@ -485,23 +779,93 @@ final class PlatformFleetController extends ChangeNotifier {
           _applyTimersState(device.id, device.chipId, value);
           return Ok(value);
         }
-        if (lanOk) {
+        final failure = cloudRes.failureOrNull!;
+        if ((failure is TransportFailure || failure is TimeoutFailure) &&
+            device.localSwitch != null &&
+            device.localSwitch!.onlineLan &&
+            _localSwitches != null) {
+          final lanRes =
+              await _localSwitches.setTimers(device.localSwitch!, timers);
+          if (lanRes.isOk) {
+            _applyTimersState(device.id, device.chipId, timers);
+            return Ok(timers);
+          }
+        }
+        return Err(failure);
+      }
+
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final lanRes =
+            await _localSwitches.setTimers(device.localSwitch!, timers);
+        if (lanRes.isOk) {
           _applyTimersState(device.id, device.chipId, timers);
           return Ok(timers);
         }
-        return Err(cloudRes.failureOrNull!);
-      }
-
-      if (lanOk) {
-        return Ok(timers);
       }
       return const Err(
-        TransportFailure('No se pudo guardar la programación en el interruptor.'),
+        TransportFailure(
+          'No se pudo guardar la programación en el interruptor.',
+        ),
       );
     } finally {
       _busyDeviceIds.remove(device.id);
       notifyListeners();
     }
+  }
+
+  Future<Result<DeviceFirmwareAvailability>> checkDeviceFirmwareAvailability(
+    PlatformDevice device,
+  ) async {
+    if (!_looksLikeUuid(device.id)) {
+      final unavailable = DeviceFirmwareAvailability(
+        deviceId: device.id,
+        currentVersion: device.firmwareVersion,
+        updateAvailable: false,
+      );
+      _firmwareAvailabilityByDevice[device.id] = unavailable;
+      notifyListeners();
+      return Ok(unavailable);
+    }
+    final res = await _apiClient.getAvailableDeviceFirmware(device.id);
+    if (res case Ok(:final value)) {
+      _firmwareAvailabilityByDevice[device.id] = value;
+      notifyListeners();
+    }
+    return res;
+  }
+
+  Future<Result<void>> startDeviceFirmwareUpdate(PlatformDevice device) async {
+    if (!_looksLikeUuid(device.id)) {
+      return const Err(
+        ValidationFailure(
+          'El dispositivo debe estar conectado al servidor para actualizar su software.',
+        ),
+      );
+    }
+    final avail = _firmwareAvailabilityByDevice[device.id];
+    _otaProgressByDevice[device.id] = DeviceOtaProgressState(
+      deviceId: device.id,
+      stage: DeviceOtaStage.downloading,
+      percentage: 0,
+      version: avail?.availableVersion,
+    );
+    notifyListeners();
+
+    final res = await _apiClient.applyAvailableDeviceFirmware(device.id);
+    if (res case Err(:final failure)) {
+      _otaProgressByDevice[device.id] = DeviceOtaProgressState(
+        deviceId: device.id,
+        stage: DeviceOtaStage.error,
+        percentage: 0,
+        version: avail?.availableVersion,
+        errorMessage: failure.toString(),
+      );
+      notifyListeners();
+      return Err(failure);
+    }
+    return const Ok(null);
   }
 
   Future<Result<String>> changeDeviceWifi(
@@ -561,6 +925,9 @@ final class PlatformFleetController extends ChangeNotifier {
     String chipId,
     List<ScheduledTimer> timers,
   ) {
+    _explicitTimersByDeviceId[deviceId] = List<ScheduledTimer>.unmodifiable(
+      timers,
+    );
     final idx = _cloudDevices.indexWhere((d) => d.id == deviceId);
     if (idx >= 0) {
       final next = List<PlatformDevice>.of(_cloudDevices);
@@ -628,6 +995,12 @@ final class PlatformFleetController extends ChangeNotifier {
           await _localSwitches.removeSwitch(localId);
         }
       }
+      _cancelCommandTimerForDevice(device.id);
+      _commandStatesByDevice.remove(device.id);
+      _preCommandMetricsByDevice.remove(device.id);
+      _explicitTimersByDeviceId.remove(device.id);
+      _firmwareAvailabilityByDevice.remove(device.id);
+      _otaProgressByDevice.remove(device.id);
       _cloudDevices = _cloudDevices
           .where(
             (d) =>
@@ -640,6 +1013,77 @@ final class PlatformFleetController extends ChangeNotifier {
       _busyDeviceIds.remove(device.id);
       notifyListeners();
     }
+  }
+
+  bool _isCloudManagedDevice(PlatformDevice device) =>
+      _looksLikeUuid(device.id) ||
+      _cloudDevices.any((d) => d.id == device.id);
+
+  void _savePreCommandSnapshot(String deviceId) {
+    final idx = _cloudDevices.indexWhere((d) => d.id == deviceId);
+    if (idx >= 0) {
+      _preCommandMetricsByDevice[deviceId] = Map<String, Object?>.of(
+        _cloudDevices[idx].latestMetrics,
+      );
+    }
+  }
+
+  void _revertPreCommandSnapshot(String deviceId) {
+    final snapshot = _preCommandMetricsByDevice.remove(deviceId);
+    if (snapshot == null) return;
+    final idx = _cloudDevices.indexWhere((d) => d.id == deviceId);
+    if (idx < 0) return;
+    final current = _cloudDevices[idx];
+    // Never revert over a newer hardware-reported state_version that arrived
+    // in the meantime.
+    final snapVer = _extractVersionFromMap(snapshot);
+    if (current.stateVersion > snapVer && current.stateVersion > 0) {
+      return;
+    }
+    final next = List<PlatformDevice>.of(_cloudDevices);
+    next[idx] = current.copyWith(latestMetrics: snapshot);
+    _cloudDevices = next;
+    _syncSwitchesToLocal();
+  }
+
+  void _setCommandState(CommandLifecycleState next) {
+    _commandStatesByDevice[next.deviceId] = next;
+  }
+
+  void _armCommandConfirmationTimeout({
+    required String deviceId,
+    required String commandId,
+  }) {
+    _cancelCommandTimerForDevice(deviceId);
+    if (!_realtime.isConnected) {
+      return;
+    }
+    _commandTimeoutTimers[deviceId] = Timer(commandConfirmationTimeout, () {
+      _commandTimeoutTimers.remove(deviceId);
+      final active = _commandStatesByDevice[deviceId];
+      if (active == null ||
+          active.commandId != commandId ||
+          !active.phase.isInFlight) {
+        return;
+      }
+      _revertPreCommandSnapshot(deviceId);
+      _commandStatesByDevice[deviceId] = active.copyWith(
+        phase: CommandExecutionPhase.timeout,
+        updatedAt: DateTime.now().toUtc(),
+      );
+      notifyListeners();
+    });
+  }
+
+  void _cancelCommandTimerForDevice(String deviceId) {
+    _commandTimeoutTimers.remove(deviceId)?.cancel();
+  }
+
+  void _cancelAllCommandTimers() {
+    for (final timer in _commandTimeoutTimers.values) {
+      timer.cancel();
+    }
+    _commandTimeoutTimers.clear();
   }
 
   void _applyOptimisticChannelState(
@@ -658,6 +1102,14 @@ final class PlatformFleetController extends ChangeNotifier {
     }
     nextMetrics['switch_$channel'] = isOn;
     nextMetrics['relay_state_$channel'] = isOn ? 1 : 0;
+    final cleanChip = current.chipId.trim();
+    if (cleanChip.isNotEmpty) {
+      final padded = channel.toString().padLeft(2, '0');
+      final legacyKey = '$cleanChip-${padded}_state_binary';
+      if (nextMetrics.containsKey(legacyKey)) {
+        nextMetrics[legacyKey] = isOn ? 1.0 : 0.0;
+      }
+    }
     final next = List<PlatformDevice>.of(_cloudDevices);
     next[idx] = current.copyWith(latestMetrics: nextMetrics);
     _cloudDevices = next;
@@ -669,6 +1121,7 @@ final class PlatformFleetController extends ChangeNotifier {
     if (idx < 0) return;
     final current = _cloudDevices[idx];
     final total = current.channelCount;
+    final cleanChip = current.chipId.trim();
     final nextMetrics = Map<String, Object?>.of(current.latestMetrics);
     nextMetrics['switch'] = isOn;
     nextMetrics['relay'] = isOn;
@@ -676,6 +1129,13 @@ final class PlatformFleetController extends ChangeNotifier {
     for (var ch = 1; ch <= total; ch++) {
       nextMetrics['switch_$ch'] = isOn;
       nextMetrics['relay_state_$ch'] = isOn ? 1 : 0;
+      if (cleanChip.isNotEmpty) {
+        final padded = ch.toString().padLeft(2, '0');
+        final legacyKey = '$cleanChip-${padded}_state_binary';
+        if (nextMetrics.containsKey(legacyKey)) {
+          nextMetrics[legacyKey] = isOn ? 1.0 : 0.0;
+        }
+      }
     }
     final next = List<PlatformDevice>.of(_cloudDevices);
     next[idx] = current.copyWith(latestMetrics: nextMetrics);
@@ -726,11 +1186,7 @@ final class PlatformFleetController extends ChangeNotifier {
 
     _subs.add(
       _realtime.onPositionUpdated.listen((evt) {
-        final idx = _cloudDevices.indexWhere(
-          (d) =>
-              d.id == evt.deviceId ||
-              (evt.chipId.isNotEmpty && d.chipId == evt.chipId),
-        );
+        final idx = _findCloudDeviceIndex(evt.deviceId, evt.chipId);
         if (idx >= 0) {
           final current = _cloudDevices[idx];
           final next = List<PlatformDevice>.of(_cloudDevices);
@@ -749,34 +1205,172 @@ final class PlatformFleetController extends ChangeNotifier {
 
     _subs.add(
       _realtime.onTelemetryReceived.listen((evt) {
-        final idx = _cloudDevices.indexWhere(
-          (d) =>
-              d.id == evt.deviceId ||
-              (evt.chipId.isNotEmpty && d.chipId == evt.chipId),
-        );
-        if (idx >= 0) {
-          final current = _cloudDevices[idx];
-          final mergedMetrics = <String, Object?>{
-            ...current.latestMetrics,
-            ...evt.metrics,
-          };
-          for (final countKey in const <String>[
-            'channel_count',
-            'devices_count',
-          ]) {
-            final prevV = current.latestMetrics[countKey];
-            final nextV = evt.metrics[countKey];
-            if (prevV is num && nextV is num && prevV > nextV) {
-              mergedMetrics[countKey] = prevV;
-            }
+        final idx = _findCloudDeviceIndex(evt.deviceId, evt.chipId);
+        if (idx < 0) return;
+        final current = _cloudDevices[idx];
+        final prevVer =
+            _highestStateVersionByDevice[current.id] ?? current.stateVersion;
+        final incomingVer = _extractVersionFromMap(evt.metrics);
+
+        // Monotonic state_version guard: discard out-of-order switch frames
+        // with an older hardware stateVersion (unless device rebooted to <= 1).
+        if (incomingVer > 0 && prevVer > 0 && incomingVer < prevVer) {
+          final isFreshBoot = incomingVer <= 1 && prevVer > 2;
+          if (!isFreshBoot) {
+            return;
           }
-          final next = List<PlatformDevice>.of(_cloudDevices);
-          next[idx] = current.copyWith(
-            latestMetrics: mergedMetrics,
-            lastCommunication: evt.recordedAt,
-            operationalStatus: 'Online',
+        }
+
+        // If a command is currently in flight and an older unversioned frame
+        // arrives without command correlation or physical button override,
+        // prevent it from bouncing the optimistic state.
+        final inFlight = _commandStatesByDevice[current.id];
+        final source = evt.metrics['source']?.toString() ?? '';
+        final corrCmdId = evt.metrics['command_id']?.toString() ?? '';
+        if (inFlight != null &&
+            inFlight.phase.isInFlight &&
+            incomingVer == 0 &&
+            corrCmdId != inFlight.commandId &&
+            source != 'PHYSICAL_BUTTON' &&
+            source != 'MQTT_COMMAND') {
+          return;
+        }
+
+        if (incomingVer > 0) {
+          _highestStateVersionByDevice[current.id] = incomingVer;
+        }
+        _lastRealtimeUpdateByDevice[current.id] = DateTime.now().toUtc();
+
+        final mergedMetrics = <String, Object?>{
+          ...current.latestMetrics,
+          ...evt.metrics,
+        };
+        for (final countKey in const <String>[
+          'channel_count',
+          'devices_count',
+        ]) {
+          final prevV = current.latestMetrics[countKey];
+          final nextV = evt.metrics[countKey];
+          if (prevV is num && nextV is num && prevV > nextV) {
+            mergedMetrics[countKey] = prevV;
+          }
+        }
+
+        final updated = current.copyWith(
+          latestMetrics: mergedMetrics,
+          lastCommunication: evt.recordedAt,
+          operationalStatus: 'Online',
+        );
+        final next = List<PlatformDevice>.of(_cloudDevices);
+        next[idx] = updated;
+        _cloudDevices = next;
+        _syncSwitchesToLocal();
+
+        // Reconcile any active command lifecycle against hardware Reported State.
+        if (inFlight != null && inFlight.phase.isInFlight) {
+          final matchesCmdId = corrCmdId.isNotEmpty &&
+              inFlight.commandId != null &&
+              corrCmdId == inFlight.commandId;
+          final matchesDesired = inFlight.desiredState != null &&
+              (inFlight.channel != null
+                  ? updated.isChannelOn(inFlight.channel!) ==
+                      inFlight.desiredState
+                  : updated.anyChannelOn == inFlight.desiredState);
+          if (matchesCmdId || matchesDesired || source == 'PHYSICAL_BUTTON') {
+            _cancelCommandTimerForDevice(current.id);
+            _preCommandMetricsByDevice.remove(current.id);
+            _commandStatesByDevice[current.id] = inFlight.copyWith(
+              phase: CommandExecutionPhase.confirmed,
+              updatedAt: DateTime.now().toUtc(),
+            );
+          }
+        }
+
+        notifyListeners();
+      }),
+    );
+
+    _subs.add(
+      _realtime.onCommandStatusUpdated.listen((evt) {
+        final idx = _findCloudDeviceIndex(evt.deviceId, '');
+        final targetId = idx >= 0 ? _cloudDevices[idx].id : evt.deviceId;
+        if (targetId.isEmpty) return;
+
+        final existing = _commandStatesByDevice[targetId];
+        // Ignore stale notifications for older commands when a newer command is in flight.
+        if (existing != null &&
+            existing.phase.isInFlight &&
+            existing.commandId != null &&
+            existing.commandId!.isNotEmpty &&
+            evt.commandId.isNotEmpty &&
+            existing.commandId != evt.commandId) {
+          return;
+        }
+
+        final normStatus = evt.status.trim().toLowerCase();
+        if (normStatus == 'sent' || normStatus == 'dispatched') {
+          _commandStatesByDevice[targetId] = CommandLifecycleState(
+            deviceId: targetId,
+            commandId: evt.commandId,
+            channel: existing?.channel,
+            desiredState: existing?.desiredState,
+            phase: CommandExecutionPhase.executing,
+            updatedAt: evt.timestamp,
           );
-          _cloudDevices = next;
+          notifyListeners();
+          return;
+        }
+
+        if (normStatus == 'confirmed' || normStatus == 'applied') {
+          _cancelCommandTimerForDevice(targetId);
+          _preCommandMetricsByDevice.remove(targetId);
+          _applyAckReportedMetrics(idx, evt.resultJson);
+          _commandStatesByDevice[targetId] = CommandLifecycleState(
+            deviceId: targetId,
+            commandId: evt.commandId,
+            channel: existing?.channel,
+            desiredState: existing?.desiredState,
+            phase: CommandExecutionPhase.confirmed,
+            updatedAt: evt.timestamp,
+          );
+          notifyListeners();
+          return;
+        }
+
+        if (normStatus == 'timedout' || normStatus == 'timeout') {
+          _cancelCommandTimerForDevice(targetId);
+          _revertPreCommandSnapshot(targetId);
+          _commandStatesByDevice[targetId] = CommandLifecycleState(
+            deviceId: targetId,
+            commandId: evt.commandId,
+            channel: existing?.channel,
+            desiredState: existing?.desiredState,
+            phase: CommandExecutionPhase.timeout,
+            updatedAt: evt.timestamp,
+          );
+          notifyListeners();
+          return;
+        }
+
+        if (normStatus == 'failed' ||
+            normStatus == 'rejected' ||
+            normStatus == 'stale_rejected') {
+          _cancelCommandTimerForDevice(targetId);
+          final appliedHardwareState =
+              _applyAckReportedMetrics(idx, evt.resultJson);
+          if (!appliedHardwareState) {
+            _revertPreCommandSnapshot(targetId);
+          } else {
+            _preCommandMetricsByDevice.remove(targetId);
+          }
+          _commandStatesByDevice[targetId] = CommandLifecycleState(
+            deviceId: targetId,
+            commandId: evt.commandId,
+            channel: existing?.channel,
+            desiredState: existing?.desiredState,
+            phase: CommandExecutionPhase.error,
+            updatedAt: evt.timestamp,
+          );
           notifyListeners();
         }
       }),
@@ -784,11 +1378,7 @@ final class PlatformFleetController extends ChangeNotifier {
 
     _subs.add(
       _realtime.onDeviceStatusUpdated.listen((evt) {
-        final idx = _cloudDevices.indexWhere(
-          (d) =>
-              d.id == evt.deviceId ||
-              (evt.chipId.isNotEmpty && d.chipId == evt.chipId),
-        );
+        final idx = _findCloudDeviceIndex(evt.deviceId, evt.chipId);
         if (idx >= 0) {
           final current = _cloudDevices[idx];
           final next = List<PlatformDevice>.of(_cloudDevices);
@@ -797,6 +1387,26 @@ final class PlatformFleetController extends ChangeNotifier {
             lastCommunication: evt.timestamp,
           );
           _cloudDevices = next;
+
+          // If an OTA reboot was in progress and the device just came back
+          // Online, transition OTA progress to completed.
+          final ota = _otaProgressByDevice[current.id];
+          if (ota != null &&
+              ota.stage == DeviceOtaStage.rebooting &&
+              evt.status.toLowerCase() == 'online') {
+            _otaProgressByDevice[current.id] = DeviceOtaProgressState(
+              deviceId: current.id,
+              stage: DeviceOtaStage.completed,
+              percentage: 100,
+              version: ota.version,
+            );
+            _firmwareAvailabilityByDevice[current.id] =
+                DeviceFirmwareAvailability(
+              deviceId: current.id,
+              currentVersion: ota.version ?? current.firmwareVersion,
+              updateAvailable: false,
+            );
+          }
           notifyListeners();
         }
       }),
@@ -804,6 +1414,17 @@ final class PlatformFleetController extends ChangeNotifier {
 
     _subs.add(
       _realtime.onDeviceAlertReceived.listen((evt) {
+        if (evt.alertType.toUpperCase() == 'TIMERS_UPDATED') {
+          final idx = _findCloudDeviceIndex(evt.deviceId, evt.chipId);
+          if (idx >= 0) {
+            final dev = _cloudDevices[idx];
+            final parsedTimers = _tryParseTimersAlertJson(evt.message);
+            if (parsedTimers != null) {
+              _applyTimersState(dev.id, dev.chipId, parsedTimers);
+              return;
+            }
+          }
+        }
         _recentAlerts.insert(0, evt);
         if (_recentAlerts.length > 50) {
           _recentAlerts.removeRange(50, _recentAlerts.length);
@@ -811,6 +1432,184 @@ final class PlatformFleetController extends ChangeNotifier {
         notifyListeners();
       }),
     );
+
+    _subs.add(
+      _realtime.onOtaProgressUpdated.listen((evt) {
+        final idx = _findCloudDeviceIndex(evt.deviceId ?? '', evt.chipId);
+        if (idx < 0) return;
+        final dev = _cloudDevices[idx];
+        final stage = _mapOtaStage(evt);
+        _otaProgressByDevice[dev.id] = DeviceOtaProgressState(
+          deviceId: dev.id,
+          stage: stage,
+          percentage: evt.percentage,
+          version: evt.version ??
+              _firmwareAvailabilityByDevice[dev.id]?.availableVersion,
+          errorMessage: evt.errorMessage,
+        );
+        if (stage == DeviceOtaStage.completed) {
+          _firmwareAvailabilityByDevice[dev.id] = DeviceFirmwareAvailability(
+            deviceId: dev.id,
+            currentVersion: evt.version ?? dev.firmwareVersion,
+            updateAvailable: false,
+          );
+        }
+        notifyListeners();
+      }),
+    );
+  }
+
+  int _findCloudDeviceIndex(String deviceId, String chipId) {
+    final normChip = chipId.trim().toUpperCase();
+    return _cloudDevices.indexWhere(
+      (d) =>
+          (deviceId.isNotEmpty && d.id == deviceId) ||
+          (normChip.isNotEmpty && d.chipId.trim().toUpperCase() == normChip),
+    );
+  }
+
+  bool _applyAckReportedMetrics(int deviceIdx, String? resultJson) {
+    if (deviceIdx < 0 ||
+        deviceIdx >= _cloudDevices.length ||
+        resultJson == null ||
+        resultJson.trim().isEmpty) {
+      return false;
+    }
+    try {
+      final decoded = jsonDecode(resultJson);
+      if (decoded is! Map) return false;
+      final map = decoded.map((k, v) => MapEntry(k.toString(), v));
+      final current = _cloudDevices[deviceIdx];
+      final ackVer = _extractVersionFromMap(map);
+      final prevVer =
+          _highestStateVersionByDevice[current.id] ?? current.stateVersion;
+      if (ackVer > 0 && prevVer > 0 && ackVer < prevVer) {
+        return false;
+      }
+
+      final nextMetrics = Map<String, Object?>.of(current.latestMetrics);
+      var touched = false;
+      if (ackVer > 0) {
+        nextMetrics['state_version'] = ackVer;
+        _highestStateVersionByDevice[current.id] = ackVer;
+        touched = true;
+      }
+
+      final switches = map['switches'];
+      if (switches is List && switches.isNotEmpty) {
+        for (final entry in switches) {
+          if (entry is Map) {
+            final outlet = entry['outlet'] is num
+                ? (entry['outlet'] as num).toInt() + 1
+                : 1;
+            final isOn = entry['switch']?.toString().toLowerCase() == 'on' ||
+                entry['switch'] == true;
+            nextMetrics['switch_$outlet'] = isOn;
+            nextMetrics['relay_state_$outlet'] = isOn ? 1 : 0;
+            if (outlet == 1) {
+              nextMetrics['switch'] = isOn;
+              nextMetrics['relay'] = isOn;
+              nextMetrics['relay_state'] = isOn ? 1 : 0;
+            }
+            touched = true;
+          }
+        }
+      } else if (map.containsKey('reportedState') &&
+          map['reportedState'] != null) {
+        final rawRep = map['reportedState'];
+        final isOn = rawRep == true ||
+            rawRep?.toString().toLowerCase() == 'on' ||
+            rawRep?.toString() == '1';
+        final ch = map['channel'] is num ? (map['channel'] as num).toInt() : 1;
+        nextMetrics['switch_$ch'] = isOn;
+        nextMetrics['relay_state_$ch'] = isOn ? 1 : 0;
+        if (ch <= 1) {
+          nextMetrics['switch'] = isOn;
+          nextMetrics['relay'] = isOn;
+          nextMetrics['relay_state'] = isOn ? 1 : 0;
+        }
+        touched = true;
+      }
+
+      if (!touched) return false;
+      _lastRealtimeUpdateByDevice[current.id] = DateTime.now().toUtc();
+      final next = List<PlatformDevice>.of(_cloudDevices);
+      next[deviceIdx] = current.copyWith(
+        latestMetrics: nextMetrics,
+        operationalStatus: 'Online',
+      );
+      _cloudDevices = next;
+      _syncSwitchesToLocal();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static List<ScheduledTimer>? _tryParseTimersAlertJson(String message) {
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return const <ScheduledTimer>[];
+    try {
+      final decoded = jsonDecode(trimmed);
+      final List<dynamic>? list = decoded is List
+          ? decoded
+          : (decoded is Map && decoded['timers'] is List
+              ? decoded['timers'] as List<dynamic>
+              : null);
+      if (list == null) return null;
+      return <ScheduledTimer>[
+        for (final item in list)
+          if (item is Map<String, dynamic>)
+            ScheduledTimer.fromJson(item)
+          else if (item is Map)
+            ScheduledTimer.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static DeviceOtaStage _mapOtaStage(RealtimeOtaProgressEvent evt) {
+    final st = evt.status.trim().toLowerCase();
+    if (st.contains('fail') || st.contains('error') || st.contains('abort')) {
+      return DeviceOtaStage.error;
+    }
+    if (st == 'completed' || evt.completed && st == 'online') {
+      return DeviceOtaStage.completed;
+    }
+    if (st.contains('reboot') || st.contains('restart')) {
+      return DeviceOtaStage.rebooting;
+    }
+    if (st.contains('verif') || (evt.percentage >= 90 && evt.percentage < 97)) {
+      return DeviceOtaStage.verifying;
+    }
+    if (st.contains('install') ||
+        st.contains('flash') ||
+        evt.percentage >= 97) {
+      return evt.completed
+          ? DeviceOtaStage.completed
+          : DeviceOtaStage.installing;
+    }
+    return DeviceOtaStage.downloading;
+  }
+
+  static int _extractVersionFromMap(Map<String, Object?> map) {
+    final raw = map['state_version'] ?? map['stateVersion'];
+    if (raw is num) return raw.round();
+    if (raw != null) return int.tryParse(raw.toString().trim()) ?? 0;
+    return 0;
+  }
+
+  static String _generateCorrelationId() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int b) => b.toRadixString(16).padLeft(2, '0');
+    final h = bytes.map(hex).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20, 32)}';
   }
 
   void _onLocalSwitchesUpdated() {
@@ -819,11 +1618,13 @@ final class PlatformFleetController extends ChangeNotifier {
   }
 
   static bool _looksLikeUuid(String id) =>
-      RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
-          .hasMatch(id);
+      RegExp(
+        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+      ).hasMatch(id);
 
   @override
   void dispose() {
+    _cancelAllCommandTimers();
     for (final s in _subs) {
       s.cancel();
     }
@@ -831,4 +1632,3 @@ final class PlatformFleetController extends ChangeNotifier {
     super.dispose();
   }
 }
-

@@ -42,7 +42,7 @@ String formatStartupModeDescription(StartupMode mode, {required bool isEs}) {
 
 /// Device settings screen (`...` menu on Switch Detail) plus dedicated
 /// power-on state, pulse/inching, and Wi-Fi update sub-views.
-class DeviceSettingsScreen extends StatelessWidget {
+class DeviceSettingsScreen extends StatefulWidget {
   const DeviceSettingsScreen({
     super.key,
     required this.deviceId,
@@ -58,12 +58,30 @@ class DeviceSettingsScreen extends StatelessWidget {
   final String? platformDeviceId;
   final ProvisioningManager? provisioningManager;
 
+  @override
+  State<DeviceSettingsScreen> createState() => _DeviceSettingsScreenState();
+}
+
+class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final pfc = widget.platformFleetController;
+      final pDev = pfc?.findById(widget.platformDeviceId ?? widget.deviceId);
+      if (pfc != null && pDev != null) {
+        unawaited(pfc.checkDeviceFirmwareAvailability(pDev));
+      }
+    });
+  }
+
   List<String> _availableRooms() {
-    if (platformFleetController != null) {
-      return platformFleetController!.availableRooms;
+    if (widget.platformFleetController != null) {
+      return widget.platformFleetController!.availableRooms;
     }
-    if (fleetController != null) {
-      return fleetController!.availableRooms;
+    if (widget.fleetController != null) {
+      return widget.fleetController!.availableRooms;
     }
     return SwitchFleetController.defaultRooms;
   }
@@ -132,14 +150,15 @@ class DeviceSettingsScreen extends StatelessWidget {
                 final cleanName = nameCtrl.text.trim();
                 Navigator.of(ctx).pop();
                 if (cleanName.isEmpty) return;
-                if (platformDev != null && platformFleetController != null) {
-                  await platformFleetController!.renameAndMoveRoom(
+                if (platformDev != null &&
+                    widget.platformFleetController != null) {
+                  await widget.platformFleetController!.renameAndMoveRoom(
                     platformDev,
                     name: cleanName,
                     room: selectedRoom,
                   );
-                } else if (fleetController != null) {
-                  await fleetController!.renameAndAssignRoom(
+                } else if (widget.fleetController != null) {
+                  await widget.fleetController!.renameAndAssignRoom(
                     device,
                     name: cleanName,
                     room: selectedRoom,
@@ -188,8 +207,10 @@ class DeviceSettingsScreen extends StatelessWidget {
 
     if (confirmed != true || !context.mounted) return;
 
-    if (platformDev != null && platformFleetController != null) {
-      final res = await platformFleetController!.unbindDevice(platformDev);
+    if (platformDev != null && widget.platformFleetController != null) {
+      final res = await widget.platformFleetController!.unbindDevice(
+        platformDev,
+      );
       if (!context.mounted) return;
       if (res.isOk) {
         Navigator.of(context).popUntil((route) => route.isFirst);
@@ -201,7 +222,7 @@ class DeviceSettingsScreen extends StatelessWidget {
       return;
     }
 
-    await fleetController?.removeSwitch(device.deviceId);
+    await widget.fleetController?.removeSwitch(device.deviceId);
     if (!context.mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
@@ -211,20 +232,21 @@ class DeviceSettingsScreen extends StatelessWidget {
     final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
     final listenables = <Listenable>[
-      if (fleetController != null) fleetController!,
-      if (platformFleetController != null) platformFleetController!,
+      if (widget.fleetController != null) widget.fleetController!,
+      if (widget.platformFleetController != null)
+        widget.platformFleetController!,
     ];
 
     return ListenableBuilder(
       listenable: Listenable.merge(listenables),
       builder: (context, _) {
-        final rawPlatformDev = platformFleetController?.findById(
-          platformDeviceId ?? deviceId,
+        final rawPlatformDev = widget.platformFleetController?.findById(
+          widget.platformDeviceId ?? widget.deviceId,
         );
-        final localDev = fleetController?.findById(
+        final localDev = widget.fleetController?.findById(
           rawPlatformDev?.chipId.isNotEmpty == true
               ? rawPlatformDev!.chipId
-              : deviceId,
+              : widget.deviceId,
         );
         final platformDev = (rawPlatformDev != null &&
                 localDev != null &&
@@ -242,6 +264,22 @@ class DeviceSettingsScreen extends StatelessWidget {
             ),
           );
         }
+
+        final fwAvailability = platformDev != null
+            ? widget.platformFleetController?.firmwareAvailabilityFor(
+                platformDev.id,
+              )
+            : null;
+        final otaProgress = platformDev != null
+            ? widget.platformFleetController?.otaProgressFor(platformDev.id)
+            : null;
+        final showSoftwareUpdate = platformDev != null &&
+            ((fwAvailability?.updateAvailable == true) ||
+                (otaProgress != null &&
+                    otaProgress.stage != DeviceOtaStage.idle &&
+                    otaProgress.stage != DeviceOtaStage.completed));
+        final nextVersionLabel =
+            fwAvailability?.availableVersion ?? otaProgress?.version;
 
         final isOnlineCloud = platformDev?.isOnline ?? false;
         final isOnlineAny = isOnlineCloud || device.onlineLan;
@@ -369,13 +407,14 @@ class DeviceSettingsScreen extends StatelessWidget {
                     value: device.sledOnline,
                     onChanged: (val) async {
                       if (platformDev != null &&
-                          platformFleetController != null) {
-                        await platformFleetController!.setSwitchStatusLed(
+                          widget.platformFleetController != null) {
+                        await widget.platformFleetController!
+                            .setSwitchStatusLed(
                           platformDev,
                           enabled: val,
                         );
                       } else {
-                        await fleetController?.setStatusLed(
+                        await widget.fleetController?.setStatusLed(
                           device,
                           enabled: val,
                         );
@@ -421,8 +460,9 @@ class DeviceSettingsScreen extends StatelessWidget {
                       MaterialPageRoute<void>(
                         builder: (_) => PowerOnStateScreen(
                           deviceId: device.deviceId,
-                          fleetController: fleetController,
-                          platformFleetController: platformFleetController,
+                          fleetController: widget.fleetController,
+                          platformFleetController:
+                              widget.platformFleetController,
                           platformDeviceId: platformDev?.id,
                         ),
                       ),
@@ -463,8 +503,9 @@ class DeviceSettingsScreen extends StatelessWidget {
                       MaterialPageRoute<void>(
                         builder: (_) => InchingSettingsScreen(
                           deviceId: device.deviceId,
-                          fleetController: fleetController,
-                          platformFleetController: platformFleetController,
+                          fleetController: widget.fleetController,
+                          platformFleetController:
+                              widget.platformFleetController,
                           platformDeviceId: platformDev?.id,
                         ),
                       ),
@@ -509,18 +550,21 @@ class DeviceSettingsScreen extends StatelessWidget {
                           builder: (_) => DeviceWifiUpdateScreen(
                             deviceId: device.deviceId,
                             platformDeviceId: platformDev?.id,
-                            fleetController: fleetController,
-                            provisioningManager: provisioningManager,
-                            platformFleetController: platformFleetController,
+                            fleetController: widget.fleetController,
+                            provisioningManager: widget.provisioningManager,
+                            platformFleetController:
+                                widget.platformFleetController,
                           ),
                         ),
                       );
                     },
                   ),
-                  if (fleetController != null) ...<Widget>[
+                  if (showSoftwareUpdate) ...<Widget>[
                     Divider(color: p.dividerLine, height: 1),
                     ListTile(
+                      key: const Key('device_settings_software_update_tile'),
                       leading: _SettingsIconBadge(
+                        selected: true,
                         child: Image.asset(
                           AppAssets.otaUpgradable,
                           width: 20,
@@ -531,13 +575,34 @@ class DeviceSettingsScreen extends StatelessWidget {
                         s.localOtaTitle,
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
-                      subtitle: Text('v${device.firmwareVersion}'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
+                      subtitle: Text(
+                        nextVersionLabel != null && nextVersionLabel.isNotEmpty
+                            ? (s.isEs
+                                ? 'Nueva versión: $nextVersionLabel'
+                                : 'New version: $nextVersionLabel')
+                            : (s.isEs
+                                ? 'Actualización disponible'
+                                : 'Update available'),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          _ValuePill(
+                            label: s.isEs ? 'Disponible' : 'Available',
+                            highlighted: true,
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.chevron_right_rounded),
+                        ],
+                      ),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => FirmwareOtaScreen(
                             deviceId: device.deviceId,
-                            fleetController: fleetController!,
+                            platformDeviceId: platformDev.id,
+                            fleetController: widget.fleetController,
+                            platformFleetController:
+                                widget.platformFleetController,
                           ),
                         ),
                       ),
@@ -591,6 +656,32 @@ class DeviceSettingsScreen extends StatelessWidget {
                             ),
                           ],
                         ),
+                        if (device.firmwareVersion.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 6),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: <Widget>[
+                              Text(
+                                s.isEs ? 'Software' : 'Firmware',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                              Text(
+                                device.firmwareVersion.startsWith('v')
+                                    ? device.firmwareVersion
+                                    : 'v${device.firmwareVersion}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  fontFamily: AppTokens.fontNumbers,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         if (device.rssiDbm != null) ...<Widget>[
                           const SizedBox(height: 6),
                           Row(

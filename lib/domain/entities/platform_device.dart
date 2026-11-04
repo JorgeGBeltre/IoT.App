@@ -94,6 +94,161 @@ final class DevicePosition {
   }
 }
 
+/// End-to-end command execution phase surfaced to the user interface.
+enum CommandExecutionPhase {
+  idle,
+  sending,
+  executing,
+  confirmed,
+  error,
+  timeout;
+
+  bool get isInFlight =>
+      this == CommandExecutionPhase.sending ||
+      this == CommandExecutionPhase.executing;
+
+  String label({required bool isEs}) => switch (this) {
+        CommandExecutionPhase.idle => '',
+        CommandExecutionPhase.sending =>
+          isEs ? 'Enviando comando' : 'Sending command',
+        CommandExecutionPhase.executing =>
+          isEs ? 'Ejecutando' : 'Executing',
+        CommandExecutionPhase.confirmed =>
+          isEs ? 'Confirmado' : 'Confirmed',
+        CommandExecutionPhase.error => isEs ? 'Error' : 'Error',
+        CommandExecutionPhase.timeout =>
+          isEs ? 'Tiempo de espera agotado' : 'Command timed out',
+      };
+}
+
+/// Correlated command lifecycle snapshot for a specific device.
+final class CommandLifecycleState {
+  const CommandLifecycleState({
+    required this.deviceId,
+    required this.phase,
+    required this.updatedAt,
+    this.commandId,
+    this.channel,
+    this.desiredState,
+    this.errorMessage,
+  });
+
+  final String deviceId;
+  final String? commandId;
+  final int? channel;
+  final bool? desiredState;
+  final CommandExecutionPhase phase;
+  final DateTime updatedAt;
+  final String? errorMessage;
+
+  CommandLifecycleState copyWith({
+    String? commandId,
+    int? channel,
+    bool? desiredState,
+    CommandExecutionPhase? phase,
+    DateTime? updatedAt,
+    String? errorMessage,
+  }) {
+    return CommandLifecycleState(
+      deviceId: deviceId,
+      commandId: commandId ?? this.commandId,
+      channel: channel ?? this.channel,
+      desiredState: desiredState ?? this.desiredState,
+      phase: phase ?? this.phase,
+      updatedAt: updatedAt ?? this.updatedAt,
+      errorMessage: errorMessage ?? this.errorMessage,
+    );
+  }
+}
+
+/// Sanitized firmware update availability returned by the backend (never
+/// exposes package URLs, file paths, or integrity hashes).
+final class DeviceFirmwareAvailability {
+  const DeviceFirmwareAvailability({
+    required this.deviceId,
+    required this.currentVersion,
+    required this.updateAvailable,
+    this.availableVersion,
+    this.releaseNotes,
+    this.channel = 'stable',
+  });
+
+  final String deviceId;
+  final String currentVersion;
+  final bool updateAvailable;
+  final String? availableVersion;
+  final String? releaseNotes;
+  final String channel;
+
+  factory DeviceFirmwareAvailability.fromJson(Map<String, dynamic> json) {
+    final rawNotes = json['releaseNotes']?.toString().trim();
+    final rawAvail = json['availableVersion']?.toString().trim();
+    return DeviceFirmwareAvailability(
+      deviceId: (json['deviceId'] ?? '').toString(),
+      currentVersion: (json['currentVersion'] ?? '').toString().trim(),
+      updateAvailable: json['updateAvailable'] == true &&
+          rawAvail != null &&
+          rawAvail.isNotEmpty,
+      availableVersion:
+          (rawAvail != null && rawAvail.isNotEmpty) ? rawAvail : null,
+      releaseNotes:
+          (rawNotes != null && rawNotes.isNotEmpty) ? rawNotes : null,
+      channel: (json['channel'] ?? 'stable').toString(),
+    );
+  }
+}
+
+/// High-level user-facing OTA installation stages.
+enum DeviceOtaStage {
+  idle,
+  downloading,
+  verifying,
+  installing,
+  rebooting,
+  completed,
+  error;
+
+  bool get isActive =>
+      this == DeviceOtaStage.downloading ||
+      this == DeviceOtaStage.verifying ||
+      this == DeviceOtaStage.installing ||
+      this == DeviceOtaStage.rebooting;
+
+  String label({required bool isEs}) => switch (this) {
+        DeviceOtaStage.idle => '',
+        DeviceOtaStage.downloading =>
+          isEs ? 'Descargando actualización' : 'Downloading update',
+        DeviceOtaStage.verifying =>
+          isEs ? 'Verificando paquete' : 'Verifying package',
+        DeviceOtaStage.installing =>
+          isEs ? 'Instalando actualización' : 'Installing update',
+        DeviceOtaStage.rebooting =>
+          isEs ? 'Reiniciando dispositivo' : 'Restarting device',
+        DeviceOtaStage.completed =>
+          isEs ? 'Actualización completada' : 'Update completed',
+        DeviceOtaStage.error => isEs
+            ? 'Error durante la actualización'
+            : 'Error during update',
+      };
+}
+
+/// Live OTA progress snapshot for a device.
+final class DeviceOtaProgressState {
+  const DeviceOtaProgressState({
+    required this.deviceId,
+    required this.stage,
+    this.percentage = 0,
+    this.version,
+    this.errorMessage,
+  });
+
+  final String deviceId;
+  final DeviceOtaStage stage;
+  final int percentage;
+  final String? version;
+  final String? errorMessage;
+}
+
 /// High-level device category resolved from capabilities, model, and metrics.
 enum PlatformDeviceCategory {
   smartSwitch,
@@ -306,6 +461,19 @@ final class PlatformDevice {
       return raw.toString().trim();
     }
     return localSwitch?.firmwareVersion ?? '';
+  }
+
+  /// Monotonic hardware state version reported by the device (`state_version`).
+  int get stateVersion {
+    final raw = latestMetrics['state_version'] ?? latestMetrics['stateVersion'];
+    var metricVer = 0;
+    if (raw is num) {
+      metricVer = raw.round();
+    } else if (raw != null) {
+      metricVer = int.tryParse(raw.toString().trim()) ?? 0;
+    }
+    final localVer = localSwitch?.stateVersion ?? 0;
+    return metricVer >= localVer ? metricVer : localVer;
   }
 
   PowerTelemetry? get powerTelemetry {
@@ -583,6 +751,7 @@ final class PlatformDevice {
       latestMetrics: <String, Object?>{
         'channel_count': sw.channelCount,
         'switch': sw.isChannelOn(1),
+        if (sw.stateVersion > 0) 'state_version': sw.stateVersion,
         for (var ch = 1; ch <= sw.channelCount; ch++)
           'switch_$ch': sw.isChannelOn(ch),
         if (sw.telemetry?.voltageV != null)
@@ -615,14 +784,33 @@ final class PlatformDevice {
     final resolvedTimers =
         timers.isNotEmpty ? timers : (local?.timers ?? const <ScheduledTimer>[]);
     if (local != null) {
+      final hasCloudSwitchMetric = latestMetrics.keys.any(
+        (k) =>
+            k == 'switch' ||
+            k == 'relay' ||
+            k.startsWith('switch_') ||
+            k.startsWith('relay_'),
+      );
+      final localNewer =
+          local.onlineLan &&
+          local.stateVersion > 0 &&
+          (!hasCloudSwitchMetric || local.stateVersion > stateVersion);
+      final resolvedChStates = localNewer
+          ? <int, bool>{
+              for (var ch = 1; ch <= totalCh; ch++) ch: local.isChannelOn(ch),
+            }
+          : chStates;
       return local.copyWith(
         name: name.trim().isNotEmpty ? name : local.name,
         hostIp: local.hostIp.trim().isNotEmpty ? local.hostIp : resolvedIp,
         room: room.trim().isNotEmpty ? room : local.room,
         model: model.trim().isNotEmpty ? model : local.model,
-        relayOn: isChannelOn(1),
+        firmwareVersion:
+            firmwareVersion.isNotEmpty ? firmwareVersion : local.firmwareVersion,
+        relayOn: resolvedChStates[1] ?? isChannelOn(1),
         channelCount: totalCh,
-        channelStates: chStates,
+        channelStates: resolvedChStates,
+        stateVersion: stateVersion,
         ssid: resolvedSsid.isNotEmpty ? resolvedSsid : local.ssid,
         timers: resolvedTimers,
         telemetry: powerTelemetry ?? local.telemetry,
@@ -639,6 +827,7 @@ final class PlatformDevice {
       relayOn: isChannelOn(1),
       channelCount: totalCh,
       channelStates: chStates,
+      stateVersion: stateVersion,
       startupMode: startupMode,
       pulse: pulseConfig,
       sledOnline: sledOnline,

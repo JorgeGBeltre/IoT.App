@@ -300,6 +300,11 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
                 (widget.platformFleetController?.isBusy(enrichedPlatform.id) ??
                     false)) ||
             (widget.fleetController?.isBusy(device.deviceId) ?? false);
+        final commandState = enrichedPlatform != null
+            ? widget.platformFleetController?.commandStateFor(
+                enrichedPlatform.id,
+              )
+            : null;
 
         final isOnlineCloud = enrichedPlatform?.isOnline ?? false;
         final isOnlineAny = isOnlineCloud || device.onlineLan;
@@ -643,6 +648,16 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
                                           },
                                         ),
                                       ),
+                                    if (commandState != null &&
+                                        commandState.phase !=
+                                            CommandExecutionPhase.idle) ...<Widget>[
+                                      const SizedBox(height: AppTokens.spaceMd),
+                                      _CommandLifecycleBadge(
+                                        state: commandState,
+                                        isEs: s.isEs,
+                                        isDarkSurface: isDarkSurface,
+                                      ),
+                                    ],
                                     if (hasPowerTelemetry) ...<Widget>[
                                       const SizedBox(height: AppTokens.space2xl),
                                       InkWell(
@@ -995,6 +1010,72 @@ class _PowerSymbolPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _PowerSymbolPainter oldDelegate) =>
       oldDelegate.color != color;
+}
+
+class _CommandLifecycleBadge extends StatelessWidget {
+  const _CommandLifecycleBadge({
+    required this.state,
+    required this.isEs,
+    required this.isDarkSurface,
+  });
+
+  final CommandLifecycleState state;
+  final bool isEs;
+  final bool isDarkSurface;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final (Color accent, IconData icon) = switch (state.phase) {
+      CommandExecutionPhase.idle => (p.textSecondary, Icons.info_outline),
+      CommandExecutionPhase.sending => (p.brandPrimary, Icons.north_east_rounded),
+      CommandExecutionPhase.executing => (p.brandPrimary, Icons.sync_rounded),
+      CommandExecutionPhase.confirmed => (
+          p.statusOnline,
+          Icons.check_circle_outline_rounded,
+        ),
+      CommandExecutionPhase.error => (
+          p.statusDanger,
+          Icons.error_outline_rounded,
+        ),
+      CommandExecutionPhase.timeout => (
+          const Color(0xFFD97706),
+          Icons.schedule_rounded,
+        ),
+    };
+
+    return AnimatedContainer(
+      key: const Key('switch_command_phase_badge'),
+      duration: const Duration(milliseconds: 220),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: isDarkSurface ? 0.16 : 0.10),
+        borderRadius: BorderRadius.circular(AppTokens.radiusPill),
+        border: Border.all(
+          color: accent.withValues(alpha: isDarkSurface ? 0.35 : 0.25),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, size: 14, color: accent),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              state.phase.label(isEs: isEs),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: isDarkSurface ? Colors.white : accent,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ActionDockButton extends StatelessWidget {

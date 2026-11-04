@@ -33,6 +33,8 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
   final IWifiScannerService _wifiScanner;
   final Map<String, DeviceStateInspection> _latestInspectionsById =
       <String, DeviceStateInspection>{};
+  final Map<String, Map<String, dynamic>> _latestUdpPayloadsById =
+      <String, Map<String, dynamic>>{};
 
   DeviceStateInspection? lastInspectionFor(String deviceId) =>
       _latestInspectionsById[deviceId];
@@ -92,6 +94,7 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
           fallbackModel: model,
         );
         _latestInspectionsById[id] = inspection;
+        _latestUdpPayloadsById[id] = map;
         found[id] = DiscoveredCandidate(
           id: id,
           displayName: PresentationLabels.sanitizeCandidateName(model, id),
@@ -282,20 +285,21 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
 
       final udpCandidates = await udpFuture;
       for (final c in udpCandidates) {
-        discovered.putIfAbsent(
-          c.id,
-          () => SwitchDevice(
+        discovered.putIfAbsent(c.id, () {
+          final base = SwitchDevice(
             deviceId: c.id,
             name: c.displayName,
             hostIp: c.ipAddress ?? '',
             port: c.port ?? 8081,
             model: c.model ?? 'Relay-Wifi',
             channelCount: c.inspection?.channelCount ?? 1,
-            firmwareVersion: c.firmwareVersion ?? '0.0.8',
+            firmwareVersion: c.firmwareVersion ?? '0.0.9',
             deviceKey: knownKeysByDeviceId[c.id] ?? '',
             onlineLan: true,
-          ),
-        );
+          );
+          final udpMap = _latestUdpPayloadsById[c.id];
+          return udpMap != null ? _applyInfoJson(base, udpMap) : base;
+        });
       }
 
       return Ok(discovered.values.toList());
@@ -363,15 +367,22 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
       device: device,
       endpoint: useMultiEndpoint ? '/zeroconf/switches' : '/zeroconf/switch',
       innerPayload: payload,
+      timeout: const Duration(milliseconds: 1800),
     );
     return res.fold(
-      onOk: (_) {
+      onOk: (respData) {
         final nextDev = allChannels
             ? device.withAllChannelsState(turnOn)
             : device.withChannelState(channel ?? 1, turnOn);
+        final applied = respData.isNotEmpty
+            ? _applyInfoJson(nextDev, respData)
+            : nextDev;
         return Ok(
-          nextDev.copyWith(
+          applied.copyWith(
             sequence: device.sequence + 1,
+            stateVersion: applied.stateVersion > device.stateVersion
+                ? applied.stateVersion
+                : (device.stateVersion + 1),
             onlineLan: true,
           ),
         );
@@ -720,11 +731,26 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
       );
     }
 
+    final rawStateVer = data['state_version'] ?? data['stateVersion'];
+    var resolvedStateVer = current.stateVersion;
+    if (rawStateVer is num && rawStateVer > resolvedStateVer) {
+      resolvedStateVer = rawStateVer.round();
+    } else if (rawStateVer != null) {
+      final parsedVer = int.tryParse(rawStateVer.toString().trim());
+      if (parsedVer != null && parsedVer > resolvedStateVer) {
+        resolvedStateVer = parsedVer;
+      }
+    }
+
+    final resolvedFw =
+        (data['fwVersion'] ?? data['version'])?.toString().trim();
+
     return current.copyWith(
       hostIp: resolvedHostIp,
       relayOn: relayOn,
       channelCount: channelCount,
       channelStates: channelStates,
+      stateVersion: resolvedStateVer,
       startupMode: startup,
       pulse: PulseConfig(enabled: pulseEnabled, widthMs: pulseWidth),
       sledOnline: sledOnline,
@@ -732,7 +758,9 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
       ssid: resolvedSsid,
       lanProof: resolvedLanProof,
       timers: parsedTimers,
-      firmwareVersion: data['fwVersion']?.toString() ?? current.firmwareVersion,
+      firmwareVersion: (resolvedFw != null && resolvedFw.isNotEmpty)
+          ? resolvedFw
+          : current.firmwareVersion,
       telemetry: telemetry,
       onlineLan: true,
     );

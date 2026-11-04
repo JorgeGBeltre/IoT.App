@@ -1560,6 +1560,388 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'Desired vs Reported state correlates commandId, blocks stale ON bounce, syncs PHYSICAL_BUTTON, and deletes timers without actuating relay',
+      (tester) async {
+        final sentCommands = <Map<String, dynamic>>[];
+        var putTimersCalls = 0;
+        final storage = InMemorySessionStorage(
+          initialSession: UserSession(
+            token: 'jwt-test',
+            refreshToken: 'refresh-test',
+            expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
+            userId: 'u-1',
+            username: 'admin',
+            email: 'admin@iot.local',
+            fullName: 'Admin',
+            tenantId: 't-1',
+            role: 'Admin',
+          ),
+        );
+
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: MockClient((req) async {
+            if (req.url.path.endsWith('/api/v1/devices') &&
+                req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'items': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': _switchId,
+                      'chipId': 'B81B05BBBC2C',
+                      'name': 'led1',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Online',
+                      'capabilities': <String>['Switch'],
+                      'latestMetrics': <String, dynamic>{
+                        'switch': true,
+                        'switch_1': true,
+                        'channel_count': 1,
+                        'state_version': 3,
+                      },
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (req.url.path.endsWith('/timers') && req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'timers': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': 'tmr-1',
+                      'enabled': true,
+                      'type': 'once',
+                      'at': '2026-11-04T20:00:00Z',
+                      'action': <String, dynamic>{'switch': 'on', 'outlet': 0},
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (req.url.path.endsWith('/timers') && req.method == 'PUT') {
+              putTimersCalls += 1;
+              final body = jsonDecode(req.body) as Map<String, dynamic>;
+              return http.Response(
+                jsonEncode(<String, dynamic>{'timers': body['timers']}),
+                200,
+              );
+            }
+            if (req.url.path.contains('/commands') && req.method == 'POST') {
+              final body = jsonDecode(req.body) as Map<String, dynamic>;
+              sentCommands.add(body);
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'commandId': 'cmd-corr-1',
+                  'status': 'Sent',
+                }),
+                202,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+
+        final signalR = FleetSignalRService(enableAutoReconnect: false);
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: signalR,
+        );
+        await fleet.refreshDevices();
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            SwitchDetailScreen(
+              deviceId: _switchId,
+              platformDeviceId: _switchId,
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Screen entry must NOT send any power command
+        expect(sentCommands, isEmpty);
+        expect(find.text('Encendido'), findsOneWidget);
+
+        // 1. User requests OFF -> HTTP 202 transitions phase to Ejecutando (not Confirmed yet)
+        await tester.tap(find.byKey(const Key('switch_detail_channel_1_btn')));
+        await tester.pumpAndSettle();
+
+        expect(sentCommands.length, 1);
+        expect(sentCommands.first['allowOfflineQueueing'], isFalse);
+        expect(sentCommands.first['clientRequestId'], isNotEmpty);
+        expect(find.text('Ejecutando'), findsOneWidget);
+
+        // 2. Device confirms OFF via SignalR CommandStatusUpdated (stateVersion: 4)
+        signalR.handleRawFrameForTesting(
+          '${jsonEncode(<String, dynamic>{
+                "type": 1,
+                "target": "CommandStatusUpdated",
+                "arguments": <dynamic>[
+                  <String, dynamic>{
+                    "commandId": "cmd-corr-1",
+                    "deviceId": _switchId,
+                    "status": "Confirmed",
+                    "resultJson": jsonEncode(<String, dynamic>{
+                      "reportedState": false,
+                      "stateVersion": 4,
+                      "switches": <Map<String, dynamic>>[
+                        <String, dynamic>{"outlet": 0, "switch": "off"},
+                      ],
+                    }),
+                    "timestamp": "2026-11-04T18:00:01Z",
+                  },
+                ],
+              })}\x1e',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Confirmado'), findsOneWidget);
+        expect(find.text('Apagado'), findsOneWidget);
+
+        // 3. Stale out-of-order ON frame with older state_version=3 MUST be discarded
+        signalR.handleRawFrameForTesting(
+          '${jsonEncode(<String, dynamic>{
+                "type": 1,
+                "target": "TelemetryReceived",
+                "arguments": <dynamic>[
+                  <String, dynamic>{
+                    "deviceId": _switchId,
+                    "chipId": "B81B05BBBC2C",
+                    "metrics": <String, dynamic>{
+                      "switch": true,
+                      "switch_1": true,
+                      "state_version": 3,
+                    },
+                    "recordedAt": "2026-11-04T18:00:02Z",
+                  },
+                ],
+              })}\x1e',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Apagado'), findsOneWidget);
+
+        // 4. Deleting the timer must NOT send any power command or turn relay ON
+        final devOff = fleet.findById(_switchId)!;
+        final delRes = await fleet.saveDeviceTimers(devOff, const <ScheduledTimer>[]);
+        expect(delRes.isOk, isTrue);
+        expect(putTimersCalls, 1);
+        expect(sentCommands.length, 1);
+        expect(fleet.findById(_switchId)!.isChannelOn(1), isFalse);
+        expect(fleet.findById(_switchId)!.timers, isEmpty);
+
+        // 5. Physical wall button press (state_version=5, source=PHYSICAL_BUTTON) updates UI immediately
+        signalR.handleRawFrameForTesting(
+          '${jsonEncode(<String, dynamic>{
+                "type": 1,
+                "target": "TelemetryReceived",
+                "arguments": <dynamic>[
+                  <String, dynamic>{
+                    "deviceId": _switchId,
+                    "chipId": "B81B05BBBC2C",
+                    "metrics": <String, dynamic>{
+                      "switch": true,
+                      "switch_1": true,
+                      "source": "PHYSICAL_BUTTON",
+                      "state_version": 5,
+                    },
+                    "recordedAt": "2026-11-04T18:00:05Z",
+                  },
+                ],
+              })}\x1e',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Encendido'), findsOneWidget);
+
+        fleet.dispose();
+        await signalR.dispose();
+      },
+    );
+
+    testWidgets(
+      'DeviceSettingsScreen shows Software Update only when compatible update exists and FirmwareOtaScreen hides technical URLs and hashes',
+      (tester) async {
+        var updateAvailableOnServer = false;
+        var applyAvailableCalled = false;
+        final storage = InMemorySessionStorage(
+          initialSession: UserSession(
+            token: 'jwt-test',
+            refreshToken: 'refresh-test',
+            expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
+            userId: 'u-1',
+            username: 'admin',
+            email: 'admin@iot.local',
+            fullName: 'Admin',
+            tenantId: 't-1',
+            role: 'Admin',
+          ),
+        );
+
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: MockClient((req) async {
+            if (req.url.path.endsWith('/api/v1/devices') &&
+                req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'items': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': _switchId,
+                      'chipId': 'B81B05BBBC2C',
+                      'name': 'led1',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Online',
+                      'capabilities': <String>['Switch'],
+                      'latestMetrics': <String, dynamic>{
+                        'switch': false,
+                        'fw_version': '0.0.9',
+                      },
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (req.url.path.endsWith('/firmware/devices/$_switchId/available') &&
+                req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'deviceId': _switchId,
+                  'currentVersion': '0.0.9',
+                  'updateAvailable': updateAvailableOnServer,
+                  'availableVersion': updateAvailableOnServer ? '0.0.10' : null,
+                  'releaseNotes': updateAvailableOnServer
+                      ? 'Mejoras y correcciones disponibles.'
+                      : null,
+                  'channel': 'stable',
+                }),
+                200,
+              );
+            }
+            if (req.url.path
+                    .endsWith('/firmware/devices/$_switchId/apply-available') &&
+                req.method == 'POST') {
+              applyAvailableCalled = true;
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'message': 'Actualización de software iniciada.',
+                }),
+                200,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+
+        final signalR = FleetSignalRService(enableAutoReconnect: false);
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: signalR,
+        );
+        await fleet.refreshDevices();
+
+        // Case A: updateAvailable == false -> Software Update option MUST NOT appear
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            DeviceSettingsScreen(
+              deviceId: _switchId,
+              platformDeviceId: _switchId,
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('device_settings_software_update_tile')),
+          findsNothing,
+        );
+
+        // Case B: updateAvailable == true -> Software Update appears cleanly
+        updateAvailableOnServer = true;
+        await fleet.checkDeviceFirmwareAvailability(fleet.findById(_switchId)!);
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('device_settings_software_update_tile')),
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(
+          find.byKey(const Key('device_settings_software_update_tile')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('device_settings_software_update_tile')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Nueva versión: 0.0.10'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('device_settings_software_update_tile')),
+        );
+        await tester.pumpAndSettle();
+
+        // FirmwareOtaScreen shows clean user-friendly view with ZERO URL or SHA-256 inputs
+        expect(find.text('Actualización disponible'), findsOneWidget);
+        expect(find.text('Nueva versión: 0.0.10'), findsOneWidget);
+        expect(find.text('Mejoras y correcciones disponibles.'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        expect(find.textContaining('paquete'), findsNothing);
+        expect(find.textContaining('integridad'), findsNothing);
+        expect(find.textContaining('SHA'), findsNothing);
+        expect(find.textContaining('http'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('firmware_ota_apply_btn')));
+        await tester.pump();
+        expect(applyAvailableCalled, isTrue);
+
+        // Live OTA progress stages update via SignalR without exposing technical internals
+        signalR.handleRawFrameForTesting(
+          '${jsonEncode(<String, dynamic>{
+                "type": 1,
+                "target": "DeviceOtaProgressUpdated",
+                "arguments": <dynamic>[
+                  <String, dynamic>{
+                    "deviceId": _switchId,
+                    "chipId": "B81B05BBBC2C",
+                    "version": "0.0.10",
+                    "percentage": 92,
+                    "status": "Verifying",
+                    "completed": false,
+                  },
+                ],
+              })}\x1e',
+        );
+        await tester.pump();
+        expect(find.text('Verificando paquete'), findsWidgets);
+
+        signalR.handleRawFrameForTesting(
+          '${jsonEncode(<String, dynamic>{
+                "type": 1,
+                "target": "DeviceOtaProgressUpdated",
+                "arguments": <dynamic>[
+                  <String, dynamic>{
+                    "deviceId": _switchId,
+                    "chipId": "B81B05BBBC2C",
+                    "version": "0.0.10",
+                    "percentage": 100,
+                    "status": "Completed",
+                    "completed": true,
+                  },
+                ],
+              })}\x1e',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Actualización completada'), findsWidgets);
+
+        fleet.dispose();
+        await signalR.dispose();
+      },
+    );
   });
 }
 

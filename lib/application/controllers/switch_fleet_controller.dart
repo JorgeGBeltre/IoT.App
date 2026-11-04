@@ -114,19 +114,37 @@ final class SwitchFleetController extends ChangeNotifier {
     final res = await _discoverUseCase.execute();
     res.fold(
       onOk: (list) {
+        final existingByKey = <String, SwitchDevice>{
+          for (final ex in _switches) ex.deviceId.trim().toUpperCase(): ex,
+        };
+        final reconciled = <SwitchDevice>[
+          for (final d in list)
+            () {
+              final prev = existingByKey[d.deviceId.trim().toUpperCase()];
+              if (prev != null && prev.stateVersion > d.stateVersion) {
+                return d.copyWith(
+                  relayOn: prev.relayOn,
+                  channelStates: prev.channelStates,
+                  stateVersion: prev.stateVersion,
+                );
+              }
+              return d;
+            }(),
+        ];
         final discoveredKeys = <String>{
-          for (final d in list) d.deviceId.trim().toUpperCase(),
+          for (final d in reconciled) d.deviceId.trim().toUpperCase(),
         };
         final preservedCloudOnly = _switches.where(
           (existing) =>
               existing.hostIp.isEmpty &&
               !discoveredKeys.contains(existing.deviceId.trim().toUpperCase()),
         );
-        _switches = <SwitchDevice>[...list, ...preservedCloudOnly];
-        final onlineCount = list.where((d) => d.onlineLan).length;
+        _switches = <SwitchDevice>[...reconciled, ...preservedCloudOnly];
+        final onlineCount = reconciled.where((d) => d.onlineLan).length;
         recordActivity(
           title: 'Sincronización de red local',
-          subtitle: '${list.length} equipo(s) guardados • $onlineCount en línea',
+          subtitle:
+              '${reconciled.length} equipo(s) guardados • $onlineCount en línea',
           category: ActivityCategory.lan,
         );
       },
@@ -189,25 +207,43 @@ final class SwitchFleetController extends ChangeNotifier {
           (existing.ssid != null && existing.ssid!.trim().isNotEmpty)
               ? existing.ssid
               : cloud.ssid;
-      final mergedRelay = existing.onlineLan ? existing.relayOn : cloud.relayOn;
+      final cloudNewerOrEqual = cloud.stateVersion >= existing.stateVersion;
+      final mergedStateVersion = cloud.stateVersion > existing.stateVersion
+          ? cloud.stateVersion
+          : existing.stateVersion;
+      final mergedRelay = cloudNewerOrEqual
+          ? cloud.relayOn
+          : (existing.onlineLan ? existing.relayOn : cloud.relayOn);
       final mergedChannels = cloud.channelCount > existing.channelCount
           ? cloud.channelCount
           : existing.channelCount;
-      final mergedChannelStates =
-          existing.onlineLan && existing.channelStates.isNotEmpty
+      final mergedChannelStates = cloudNewerOrEqual
+          ? <int, bool>{...existing.channelStates, ...cloud.channelStates}
+          : (existing.onlineLan && existing.channelStates.isNotEmpty
               ? existing.channelStates
-              : <int, bool>{...existing.channelStates, ...cloud.channelStates};
-      final mergedTimers =
-          cloud.timers.isNotEmpty ? cloud.timers : existing.timers;
+              : <int, bool>{...existing.channelStates, ...cloud.channelStates});
+      final mergedTimers = cloud.timers;
       final mergedTelemetry = existing.telemetry ?? cloud.telemetry;
+
+      var statesDiffer =
+          existing.channelStates.length != mergedChannelStates.length;
+      if (!statesDiffer) {
+        for (final entry in mergedChannelStates.entries) {
+          if (existing.channelStates[entry.key] != entry.value) {
+            statesDiffer = true;
+            break;
+          }
+        }
+      }
 
       if (existing.name != mergedName ||
           existing.room != mergedRoom ||
           existing.hostIp != mergedHostIp ||
           existing.ssid != mergedSsid ||
           existing.relayOn != mergedRelay ||
+          existing.stateVersion != mergedStateVersion ||
           existing.channelCount != mergedChannels ||
-          existing.channelStates.length != mergedChannelStates.length ||
+          statesDiffer ||
           existing.timers.length != mergedTimers.length ||
           (existing.telemetry == null && mergedTelemetry != null)) {
         next[idx] = existing.copyWith(
@@ -216,6 +252,7 @@ final class SwitchFleetController extends ChangeNotifier {
           hostIp: mergedHostIp,
           ssid: mergedSsid,
           relayOn: mergedRelay,
+          stateVersion: mergedStateVersion,
           channelCount: mergedChannels,
           channelStates: mergedChannelStates,
           timers: mergedTimers,
@@ -298,16 +335,16 @@ final class SwitchFleetController extends ChangeNotifier {
     return log;
   }
 
-  Future<Result<SwitchDevice>> toggleRelay(
+  Future<Result<SwitchDevice>> setChannelState(
     SwitchDevice device, {
     int channel = 1,
+    required bool turnOn,
   }) async {
-    final nextState = !device.isChannelOn(channel);
     final res = await _runDeviceMutation(
       device.deviceId,
       () => _controlUseCase.toggleRelay(
         device,
-        turnOn: nextState,
+        turnOn: turnOn,
         channel: channel,
       ),
     );
@@ -318,7 +355,7 @@ final class SwitchFleetController extends ChangeNotifier {
         subtitle: d.room.isNotEmpty ? d.room : 'Control directo',
         category: ActivityCategory.relay,
       ),
-      onErr: (f) => recordActivity(
+      onErr: (_) => recordActivity(
         title: 'Acción no completada (${device.name})',
         subtitle: 'Verifica que el equipo esté conectado.',
         category: ActivityCategory.relay,
@@ -326,6 +363,17 @@ final class SwitchFleetController extends ChangeNotifier {
       ),
     );
     return res;
+  }
+
+  Future<Result<SwitchDevice>> toggleRelay(
+    SwitchDevice device, {
+    int channel = 1,
+  }) {
+    return setChannelState(
+      device,
+      channel: channel,
+      turnOn: !device.isChannelOn(channel),
+    );
   }
 
   Future<Result<SwitchDevice>> setAllChannels(
