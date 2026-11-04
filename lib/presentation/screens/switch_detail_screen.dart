@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -25,7 +26,7 @@ import 'schedule_timer_screen.dart';
 /// - Bottom action bar (`Programación`, `Temporizador`, `Ciclo`, plus
 ///   `Encender todo` / `Apagar todo` on multi-channel switches)
 /// - Dedicated `...` trigger opening `DeviceSettingsScreen` (`Ajustes del dispositivo`)
-class SwitchDetailScreen extends StatelessWidget {
+class SwitchDetailScreen extends StatefulWidget {
   const SwitchDetailScreen({
     super.key,
     required this.deviceId,
@@ -52,22 +53,52 @@ class SwitchDetailScreen extends StatelessWidget {
   static const Color _dockOffText = Color(0xFFCCCCCC);
   static const Color _lightBodyText = Color(0xFF2F3640);
 
+  @override
+  State<SwitchDetailScreen> createState() => _SwitchDetailScreenState();
+}
+
+class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final pfc = widget.platformFleetController;
+      final pDev = pfc?.findById(widget.platformDeviceId ?? widget.deviceId);
+      if (pfc != null && pDev != null) {
+        unawaited(pfc.loadDeviceTimers(pDev));
+      }
+    });
+  }
+
   void _openTimers(
     BuildContext context,
     SwitchDevice device,
     PlatformDevice? platformDev,
     TimerRepeatType type,
   ) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ScheduleTimerScreen(
+    final Widget destination = switch (type) {
+      TimerRepeatType.repeat => SwitchScheduleScreen(
           deviceId: device.deviceId,
-          fleetController: fleetController,
-          platformFleetController: platformFleetController,
+          fleetController: widget.fleetController,
+          platformFleetController: widget.platformFleetController,
           platformDeviceId: platformDev?.id,
-          initialType: type,
         ),
-      ),
+      TimerRepeatType.once => SwitchCountdownScreen(
+          deviceId: device.deviceId,
+          fleetController: widget.fleetController,
+          platformFleetController: widget.platformFleetController,
+          platformDeviceId: platformDev?.id,
+        ),
+      TimerRepeatType.duration => SwitchLoopTimerScreen(
+          deviceId: device.deviceId,
+          fleetController: widget.fleetController,
+          platformFleetController: widget.platformFleetController,
+          platformDeviceId: platformDev?.id,
+        ),
+    };
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => destination),
     );
   }
 
@@ -80,8 +111,8 @@ class SwitchDetailScreen extends StatelessWidget {
       MaterialPageRoute<void>(
         builder: (_) => PowerStatisticsScreen(
           deviceId: device.deviceId,
-          fleetController: fleetController,
-          platformFleetController: platformFleetController,
+          fleetController: widget.fleetController,
+          platformFleetController: widget.platformFleetController,
           platformDeviceId: platformDev?.id,
         ),
       ),
@@ -97,10 +128,10 @@ class SwitchDetailScreen extends StatelessWidget {
       MaterialPageRoute<void>(
         builder: (_) => DeviceSettingsScreen(
           deviceId: device.deviceId,
-          fleetController: fleetController,
-          platformFleetController: platformFleetController,
+          fleetController: widget.fleetController,
+          platformFleetController: widget.platformFleetController,
           platformDeviceId: platformDev?.id,
-          provisioningManager: provisioningManager,
+          provisioningManager: widget.provisioningManager,
         ),
       ),
     );
@@ -110,10 +141,10 @@ class SwitchDetailScreen extends StatelessWidget {
     SwitchDevice device,
     PlatformDevice? platformDev,
   ) async {
-    if (platformDev != null && platformFleetController != null) {
-      await platformFleetController!.refreshSwitchState(platformDev);
-    } else if (fleetController != null) {
-      await fleetController!.refreshDevice(device);
+    if (platformDev != null && widget.platformFleetController != null) {
+      await widget.platformFleetController!.refreshSwitchState(platformDev);
+    } else if (widget.fleetController != null) {
+      await widget.fleetController!.refreshDevice(device);
     }
   }
 
@@ -124,8 +155,8 @@ class SwitchDetailScreen extends StatelessWidget {
     int channel,
   ) async {
     final lang = UiPreferencesScope.of(context).language;
-    if (platformDev != null && platformFleetController != null) {
-      final res = await platformFleetController!.toggleSwitchChannel(
+    if (platformDev != null && widget.platformFleetController != null) {
+      final res = await widget.platformFleetController!.toggleSwitchChannel(
         platformDev,
         channel: channel,
       );
@@ -146,8 +177,8 @@ class SwitchDetailScreen extends StatelessWidget {
       return;
     }
 
-    if (fleetController != null) {
-      final res = await fleetController!.toggleRelay(
+    if (widget.fleetController != null) {
+      final res = await widget.fleetController!.toggleRelay(
         device,
         channel: channel,
       );
@@ -175,8 +206,8 @@ class SwitchDetailScreen extends StatelessWidget {
     bool turnOn,
   ) async {
     final lang = UiPreferencesScope.of(context).language;
-    if (platformDev != null && platformFleetController != null) {
-      final res = await platformFleetController!.setAllSwitchChannels(
+    if (platformDev != null && widget.platformFleetController != null) {
+      final res = await widget.platformFleetController!.setAllSwitchChannels(
         platformDev,
         turnOn: turnOn,
       );
@@ -197,8 +228,8 @@ class SwitchDetailScreen extends StatelessWidget {
       return;
     }
 
-    if (fleetController != null) {
-      final res = await fleetController!.setAllChannels(
+    if (widget.fleetController != null) {
+      final res = await widget.fleetController!.setAllChannels(
         device,
         turnOn: turnOn,
       );
@@ -227,20 +258,21 @@ class SwitchDetailScreen extends StatelessWidget {
     final lang = uiPrefs.language;
 
     final listenables = <Listenable>[
-      if (fleetController != null) fleetController!,
-      if (platformFleetController != null) platformFleetController!,
+      if (widget.fleetController != null) widget.fleetController!,
+      if (widget.platformFleetController != null)
+        widget.platformFleetController!,
     ];
 
     return ListenableBuilder(
       listenable: Listenable.merge(listenables),
       builder: (context, _) {
-        final platformDev = platformFleetController?.findById(
-          platformDeviceId ?? deviceId,
+        final platformDev = widget.platformFleetController?.findById(
+          widget.platformDeviceId ?? widget.deviceId,
         );
-        final localDev = fleetController?.findById(
+        final localDev = widget.fleetController?.findById(
           platformDev?.chipId.isNotEmpty == true
               ? platformDev!.chipId
-              : deviceId,
+              : widget.deviceId,
         );
         final enrichedPlatform = (platformDev != null &&
                 localDev != null &&
@@ -265,9 +297,9 @@ class SwitchDetailScreen extends StatelessWidget {
         }
 
         final isBusy = (enrichedPlatform != null &&
-                (platformFleetController?.isBusy(enrichedPlatform.id) ??
+                (widget.platformFleetController?.isBusy(enrichedPlatform.id) ??
                     false)) ||
-            (fleetController?.isBusy(device.deviceId) ?? false);
+            (widget.fleetController?.isBusy(device.deviceId) ?? false);
 
         final isOnlineCloud = enrichedPlatform?.isOnline ?? false;
         final isOnlineAny = isOnlineCloud || device.onlineLan;
@@ -286,10 +318,12 @@ class SwitchDetailScreen extends StatelessWidget {
         final isDarkSurface = allOff || p.isDark;
 
         final stageBg = allOff
-            ? _stageDarkOffBg
-            : (p.isDark ? _stageDarkThemeLitBg : _stageLightBg);
+            ? SwitchDetailScreen._stageDarkOffBg
+            : (p.isDark
+                ? SwitchDetailScreen._stageDarkThemeLitBg
+                : SwitchDetailScreen._stageLightBg);
         final primaryTextColor =
-            isDarkSurface ? Colors.white : _lightBodyText;
+            isDarkSurface ? Colors.white : SwitchDetailScreen._lightBodyText;
         final secondaryTextColor = isDarkSurface
             ? const Color(0xFFA8B0BC)
             : const Color(0xFF6B7280);
@@ -297,8 +331,8 @@ class SwitchDetailScreen extends StatelessWidget {
             ? Colors.white.withValues(alpha: 0.08)
             : const Color(0xFFF1F5F9);
         final dockForegroundColor = allOff
-            ? _dockOffText
-            : (p.isDark ? const Color(0xFFE2E8F0) : _inkPrimary);
+            ? SwitchDetailScreen._dockOffText
+            : (p.isDark ? const Color(0xFFE2E8F0) : SwitchDetailScreen._inkPrimary);
 
         final hasPowerTelemetry = device.telemetry != null;
 
@@ -651,6 +685,9 @@ class SwitchDetailScreen extends StatelessWidget {
                                 child: Row(
                                   children: <Widget>[
                                     _ActionDockButton(
+                                      buttonKey: const Key(
+                                        'switch_detail_schedule_btn',
+                                      ),
                                       icon: Icons.calendar_month_rounded,
                                       label: s.scheduleAction,
                                       foregroundColor: dockForegroundColor,
@@ -668,6 +705,9 @@ class SwitchDetailScreen extends StatelessWidget {
                                       ),
                                     ),
                                     _ActionDockButton(
+                                      buttonKey: const Key(
+                                        'switch_detail_timer_btn',
+                                      ),
                                       icon: Icons.access_time_rounded,
                                       label: s.timerAction,
                                       foregroundColor: dockForegroundColor,
@@ -685,6 +725,9 @@ class SwitchDetailScreen extends StatelessWidget {
                                       ),
                                     ),
                                     _ActionDockButton(
+                                      buttonKey: const Key(
+                                        'switch_detail_loop_btn',
+                                      ),
                                       icon: Icons.sync_rounded,
                                       label: s.loopTimerAction,
                                       foregroundColor: dockForegroundColor,

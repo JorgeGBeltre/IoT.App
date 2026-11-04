@@ -147,7 +147,16 @@ final class PlatformFleetController extends ChangeNotifier {
 
     cloudRes.fold(
       onOk: (list) {
-        _cloudDevices = list;
+        final existingTimersById = <String, List<ScheduledTimer>>{
+          for (final prev in _cloudDevices)
+            if (prev.timers.isNotEmpty) prev.id: prev.timers,
+        };
+        _cloudDevices = <PlatformDevice>[
+          for (final item in list)
+            existingTimersById.containsKey(item.id) && item.timers.isEmpty
+                ? item.copyWith(timers: existingTimersById[item.id])
+                : item,
+        ];
         _syncSwitchesToLocal();
       },
       onErr: (f) => _lastError = f,
@@ -432,8 +441,141 @@ final class PlatformFleetController extends ChangeNotifier {
         deviceId: device.id,
         commandName: 'status',
       );
+      await loadDeviceTimers(device);
     }
     await refreshDevices();
+  }
+
+  Future<Result<List<ScheduledTimer>>> loadDeviceTimers(
+    PlatformDevice device,
+  ) async {
+    if (!_looksLikeUuid(device.id)) {
+      final local = device.localSwitch ?? _localSwitches?.findById(device.chipId);
+      return Ok(local?.timers ?? device.timers);
+    }
+    final res = await _apiClient.getDeviceTimers(device.id);
+    if (res case Ok(:final value)) {
+      _applyTimersState(device.id, device.chipId, value);
+    }
+    return res;
+  }
+
+  Future<Result<List<ScheduledTimer>>> saveDeviceTimers(
+    PlatformDevice device,
+    List<ScheduledTimer> timers,
+  ) async {
+    _busyDeviceIds.add(device.id);
+    notifyListeners();
+    try {
+      var lanOk = false;
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final lanRes =
+            await _localSwitches.setTimers(device.localSwitch!, timers);
+        lanOk = lanRes.isOk;
+      }
+
+      if (_looksLikeUuid(device.id)) {
+        final cloudRes = await _apiClient.updateDeviceTimers(
+          deviceId: device.id,
+          timers: timers,
+        );
+        if (cloudRes case Ok(:final value)) {
+          _applyTimersState(device.id, device.chipId, value);
+          return Ok(value);
+        }
+        if (lanOk) {
+          _applyTimersState(device.id, device.chipId, timers);
+          return Ok(timers);
+        }
+        return Err(cloudRes.failureOrNull!);
+      }
+
+      if (lanOk) {
+        return Ok(timers);
+      }
+      return const Err(
+        TransportFailure('No se pudo guardar la programación en el interruptor.'),
+      );
+    } finally {
+      _busyDeviceIds.remove(device.id);
+      notifyListeners();
+    }
+  }
+
+  Future<Result<String>> changeDeviceWifi(
+    PlatformDevice device, {
+    required String ssid,
+    required String password,
+    String? clientWifiSsid,
+    String? lanProof,
+  }) async {
+    _busyDeviceIds.add(device.id);
+    notifyListeners();
+    try {
+      if (_looksLikeUuid(device.id)) {
+        final res = await _apiClient.changeDeviceWifi(
+          deviceId: device.id,
+          ssid: ssid,
+          password: password,
+          clientWifiSsid: clientWifiSsid,
+          lanProof: lanProof,
+          clientPlatform: 'mobile',
+        );
+        if (res.isOk) {
+          _applyOptimisticMetricPatch(
+            device.id,
+            <String, Object?>{'wifi_ssid': ssid.trim()},
+          );
+        }
+        return res;
+      }
+
+      if (device.localSwitch != null && _localSwitches != null) {
+        final lanRes = await _localSwitches.updateDeviceWifi(
+          device.localSwitch!,
+          ssid: ssid,
+          password: password,
+        );
+        final mapped = lanRes.fold<Result<String>>(
+          onOk: (_) => const Ok('lan'),
+          onErr: Err.new,
+        );
+        return mapped;
+      }
+
+      return const Err(
+        TransportFailure(
+          'El dispositivo debe estar registrado y en línea para cambiar su red Wi-Fi.',
+        ),
+      );
+    } finally {
+      _busyDeviceIds.remove(device.id);
+      notifyListeners();
+    }
+  }
+
+  void _applyTimersState(
+    String deviceId,
+    String chipId,
+    List<ScheduledTimer> timers,
+  ) {
+    final idx = _cloudDevices.indexWhere((d) => d.id == deviceId);
+    if (idx >= 0) {
+      final next = List<PlatformDevice>.of(_cloudDevices);
+      next[idx] = _cloudDevices[idx].copyWith(timers: timers);
+      _cloudDevices = next;
+    }
+    if (_localSwitches != null && chipId.trim().isNotEmpty) {
+      final mirrored = _localSwitches.findById(chipId);
+      if (mirrored != null) {
+        _localSwitches.upsertProvisionedSwitch(
+          mirrored.copyWith(timers: timers),
+        );
+      }
+    }
+    notifyListeners();
   }
 
   Future<Result<PlatformDevice>> renameAndMoveRoom(

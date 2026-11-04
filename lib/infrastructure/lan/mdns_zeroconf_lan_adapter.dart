@@ -679,6 +679,36 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     final rssi = int.tryParse('${data['rssi'] ?? data['signalStrength'] ?? ''}') ??
         current.rssiDbm;
 
+    final rawSsid = data['ssid']?.toString().trim();
+    final cfgSsid = data['configured_ssid']?.toString().trim();
+    final resolvedSsid = (rawSsid != null && rawSsid.isNotEmpty)
+        ? rawSsid
+        : ((cfgSsid != null && cfgSsid.isNotEmpty) ? cfgSsid : current.ssid);
+
+    final rawLocalIp = data['local_ip']?.toString().trim();
+    final resolvedHostIp = current.hostIp.trim().isNotEmpty
+        ? current.hostIp
+        : ((rawLocalIp != null && rawLocalIp.isNotEmpty) ? rawLocalIp : '');
+
+    final rawLanProof = data['lan_proof']?.toString().trim();
+    final resolvedLanProof = (rawLanProof != null && rawLanProof.isNotEmpty)
+        ? rawLanProof
+        : current.lanProof;
+
+    List<ScheduledTimer> parsedTimers = current.timers;
+    if (data['timers'] is List) {
+      final rawTimers = data['timers'] as List;
+      parsedTimers = <ScheduledTimer>[
+        for (final item in rawTimers)
+          if (item is Map<String, dynamic>)
+            ScheduledTimer.fromJson(item)
+          else if (item is Map)
+            ScheduledTimer.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+      ];
+    }
+
     PowerTelemetry? telemetry = current.telemetry;
     if (data.containsKey('power') || data.containsKey('voltage')) {
       telemetry = PowerTelemetry(
@@ -691,6 +721,7 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     }
 
     return current.copyWith(
+      hostIp: resolvedHostIp,
       relayOn: relayOn,
       channelCount: channelCount,
       channelStates: channelStates,
@@ -698,11 +729,66 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
       pulse: PulseConfig(enabled: pulseEnabled, widthMs: pulseWidth),
       sledOnline: sledOnline,
       rssiDbm: rssi,
-      ssid: data['ssid']?.toString() ?? current.ssid,
+      ssid: resolvedSsid,
+      lanProof: resolvedLanProof,
+      timers: parsedTimers,
       firmwareVersion: data['fwVersion']?.toString() ?? current.firmwareVersion,
       telemetry: telemetry,
       onlineLan: true,
     );
+  }
+
+  /// Lightweight direct HTTP `GET /zeroconf/info` probe to confirm the caller
+  /// shares the same local Wi-Fi network as the device and retrieve `lan_proof`.
+  static Future<({bool reachable, String? ssid, String? localIp, String? lanProof})>
+      probeDirectHttpInfo(
+    String hostIp, {
+    int port = 8081,
+    http.Client? client,
+    Duration timeout = const Duration(milliseconds: 2400),
+  }) async {
+    final cleanIp = hostIp.trim();
+    if (cleanIp.isEmpty || !_isPrivateLanHost(cleanIp)) {
+      return (reachable: false, ssid: null, localIp: null, lanProof: null);
+    }
+    if (!kIsWeb &&
+        Platform.environment.containsKey('FLUTTER_TEST') &&
+        client == null) {
+      return (reachable: false, ssid: null, localIp: null, lanProof: null);
+    }
+
+    final owned = client == null;
+    final httpClient = client ?? http.Client();
+    try {
+      final res = await httpClient
+          .get(Uri.http('$cleanIp:$port', '/zeroconf/info'))
+          .timeout(timeout);
+      if (res.statusCode != 200) {
+        return (reachable: false, ssid: null, localIp: null, lanProof: null);
+      }
+      final outer = _tryDecodeMap(res.body);
+      if (outer == null) {
+        return (reachable: false, ssid: null, localIp: null, lanProof: null);
+      }
+      final d = (outer['data'] is Map)
+          ? (outer['data'] as Map).map((k, v) => MapEntry(k.toString(), v))
+          : outer;
+      final ssidRaw = (d['ssid'] ?? d['configured_ssid'])?.toString().trim();
+      final ipRaw = d['local_ip']?.toString().trim();
+      final proofRaw = d['lan_proof']?.toString().trim();
+      return (
+        reachable: true,
+        ssid: (ssidRaw != null && ssidRaw.isNotEmpty) ? ssidRaw : null,
+        localIp: (ipRaw != null && ipRaw.isNotEmpty) ? ipRaw : cleanIp,
+        lanProof: (proofRaw != null && proofRaw.isNotEmpty) ? proofRaw : null,
+      );
+    } catch (_) {
+      return (reachable: false, ssid: null, localIp: null, lanProof: null);
+    } finally {
+      if (owned) {
+        httpClient.close();
+      }
+    }
   }
 
   static double _parseDoubleFlexible(Object? v) {

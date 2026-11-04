@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../application/controllers/platform_fleet_controller.dart';
@@ -6,8 +8,11 @@ import '../../core/result/result.dart';
 import '../../core/validators/provisioning_validators.dart';
 import '../../domain/entities/platform_device.dart';
 import '../../domain/entities/switch_device.dart';
+import '../../domain/entities/wifi_network_entities.dart';
+import '../../infrastructure/lan/mdns_zeroconf_lan_adapter.dart';
 import '../../infrastructure/provisioning/provisioning_manager.dart';
 import '../l10n/app_strings.dart';
+import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
 import 'firmware_ota_screen.dart';
@@ -476,6 +481,7 @@ class DeviceSettingsScreen extends StatelessWidget {
               _SettingsGroupCard(
                 children: <Widget>[
                   ListTile(
+                    key: const Key('device_settings_change_wifi_tile'),
                     leading: _SettingsIconBadge(
                       child: Image.asset(
                         AppAssets.wifiInputIcon,
@@ -488,31 +494,21 @@ class DeviceSettingsScreen extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
-                      device.ssid?.isNotEmpty == true
-                          ? device.ssid!
+                      (platformDev?.effectiveWifiSsid ?? device.ssid)
+                                  ?.isNotEmpty ==
+                              true
+                          ? (platformDev?.effectiveWifiSsid ?? device.ssid)!
                           : (s.isEs
-                              ? 'Cambiar o recuperar red Wi-Fi 2.4 GHz'
-                              : 'Change or recover 2.4 GHz Wi-Fi network'),
+                              ? 'Cambiar red Wi-Fi 2.4 GHz por MQTT 5'
+                              : 'Change 2.4 GHz Wi-Fi network over MQTT 5'),
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () {
-                      if (provisioningManager != null &&
-                          platformFleetController != null &&
-                          !device.onlineLan) {
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => UnifiedOnboardingScreen(
-                              provisioningManager: provisioningManager!,
-                              platformFleetController: platformFleetController!,
-                            ),
-                          ),
-                        );
-                        return;
-                      }
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => DeviceWifiUpdateScreen(
                             deviceId: device.deviceId,
+                            platformDeviceId: platformDev?.id,
                             fleetController: fleetController,
                             provisioningManager: provisioningManager,
                             platformFleetController: platformFleetController,
@@ -1001,20 +997,33 @@ class _InchingSettingsScreenState extends State<InchingSettingsScreen> {
   }
 }
 
-/// Dedicated `DeviceWifiUpdateScreen`.
+typedef LanHttpProbeCallback = Future<
+    ({
+      bool reachable,
+      String? ssid,
+      String? localIp,
+      String? lanProof,
+    })> Function(String hostIp);
+
+/// Dedicated `DeviceWifiUpdateScreen` enforcing same-local-Wi-Fi verification
+/// before dispatching new Wi-Fi credentials over MQTT 5.0 (`POST /api/v1/devices/{id}/wifi`).
 class DeviceWifiUpdateScreen extends StatefulWidget {
   const DeviceWifiUpdateScreen({
     super.key,
     required this.deviceId,
+    this.platformDeviceId,
     this.fleetController,
     this.provisioningManager,
     this.platformFleetController,
+    this.lanProbeOverride,
   });
 
   final String deviceId;
+  final String? platformDeviceId;
   final SwitchFleetController? fleetController;
   final ProvisioningManager? provisioningManager;
   final PlatformFleetController? platformFleetController;
+  final LanHttpProbeCallback? lanProbeOverride;
 
   @override
   State<DeviceWifiUpdateScreen> createState() => _DeviceWifiUpdateScreenState();
@@ -1024,6 +1033,30 @@ class _DeviceWifiUpdateScreenState extends State<DeviceWifiUpdateScreen> {
   final TextEditingController _ssidCtrl = TextEditingController();
   final TextEditingController _pwdCtrl = TextEditingController();
   bool _obscure = true;
+  bool _isOpenNetwork = false;
+  bool _inspecting = false;
+  bool _submitting = false;
+
+  WifiEnvironmentSnapshot? _env;
+  List<ScannedWifiNetwork> _scannedNetworks = const <ScannedWifiNetwork>[];
+  Set<String> _savedSsidsLower = const <String>{};
+  WifiSecurityType _selectedSecurity = WifiSecurityType.wpa2;
+  String? _selectedBssid;
+
+  bool _lanReachable = false;
+  String? _lanSsid;
+  String? _lanLocalIp;
+  String? _lanProof;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(_inspectLocalNetworkAndScan(forceScan: false));
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -1032,83 +1065,628 @@ class _DeviceWifiUpdateScreenState extends State<DeviceWifiUpdateScreen> {
     super.dispose();
   }
 
+  (PlatformDevice?, SwitchDevice?) _resolveDevices() {
+    final rawPlatform = widget.platformFleetController?.findById(
+      widget.platformDeviceId ?? widget.deviceId,
+    );
+    final localDev = widget.fleetController?.findById(
+      rawPlatform?.chipId.isNotEmpty == true
+          ? rawPlatform!.chipId
+          : widget.deviceId,
+    );
+    final platformDev = (rawPlatform != null &&
+            localDev != null &&
+            rawPlatform.localSwitch == null)
+        ? rawPlatform.copyWith(localSwitch: localDev)
+        : rawPlatform;
+    final switchDev = platformDev?.toSwitchDevice() ?? localDev;
+    return (platformDev, switchDev);
+  }
+
+  Future<void> _inspectLocalNetworkAndScan({required bool forceScan}) async {
+    if (_inspecting) return;
+    setState(() => _inspecting = true);
+    try {
+      final (platformDev, switchDev) = _resolveDevices();
+      final pm = widget.provisioningManager;
+      WifiEnvironmentSnapshot? env;
+      var networks = const <ScannedWifiNetwork>[];
+      var savedLower = <String>{};
+
+      if (pm != null) {
+        env = await pm.wifiScanner.getEnvironment();
+        await pm.refreshWifiNetworks(
+          forceRefresh: forceScan,
+          requestPermissionsIfNeeded: forceScan,
+        );
+        env = pm.wifiEnvironment ?? env;
+        networks = pm.availableWifiNetworks
+            .where((n) => !n.isDeviceHotspot && !n.is5Ghz)
+            .toList(growable: false);
+        final saved = await pm.credentialStore.listSavedProfiles();
+        savedLower = saved.map((p) => p.ssid.trim().toLowerCase()).toSet();
+      }
+
+      final candidateIp =
+          (platformDev?.effectiveLocalIp ?? switchDev?.hostIp ?? '').trim();
+      var reachable = false;
+      String? lanSsid;
+      String? lanIp;
+      String? lanProof;
+
+      if (candidateIp.isNotEmpty) {
+        final probeFn =
+            widget.lanProbeOverride ?? MdnsZeroconfLanAdapter.probeDirectHttpInfo;
+        final probe = await probeFn(candidateIp);
+        reachable = probe.reachable;
+        lanSsid = probe.ssid;
+        lanIp = probe.localIp;
+        lanProof = probe.lanProof;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _env = env;
+        _scannedNetworks = networks;
+        _savedSsidsLower = savedLower;
+        _lanReachable = reachable;
+        _lanSsid = lanSsid;
+        _lanLocalIp = lanIp;
+        _lanProof = lanProof;
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _inspecting = false);
+      }
+    }
+  }
+
+  static bool _sameIpv4Subnet24(String a, String b) {
+    final partsA = a.trim().split('.');
+    final partsB = b.trim().split('.');
+    if (partsA.length != 4 || partsB.length != 4) return true;
+    for (var i = 0; i < 4; i++) {
+      final oa = int.tryParse(partsA[i]);
+      final ob = int.tryParse(partsB[i]);
+      if (oa == null || ob == null || oa < 0 || oa > 255 || ob < 0 || ob > 255) {
+        return true;
+      }
+      if (i < 3 && oa != ob) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  ({bool allowed, String message, String? deviceSsid, String? phoneSsid})
+      _evaluateSameWifiPolicy({
+    required PlatformDevice? platformDev,
+    required SwitchDevice device,
+    required bool isEs,
+  }) {
+    // Pure local LAN mode (unit/widget tests without cloud controller)
+    if (widget.platformFleetController == null &&
+        widget.provisioningManager == null &&
+        widget.fleetController != null) {
+      if (!device.onlineLan) {
+        return (
+          allowed: false,
+          message: isEs
+              ? 'El interruptor no está accesible en la red local.'
+              : 'The switch is not reachable on the local network.',
+          deviceSsid: device.ssid,
+          phoneSsid: null,
+        );
+      }
+      return (
+        allowed: true,
+        message: isEs
+            ? 'Misma red local verificada.'
+            : 'Same local network verified.',
+        deviceSsid: device.ssid,
+        phoneSsid: device.ssid,
+      );
+    }
+
+    final isOnlineCloud = platformDev?.isOnline ?? false;
+    final isOnlineLan = device.onlineLan || _lanReachable;
+    final deviceSsid = (_lanSsid?.trim().isNotEmpty == true
+            ? _lanSsid!.trim()
+            : null) ??
+        platformDev?.effectiveWifiSsid ??
+        (device.ssid?.trim().isNotEmpty == true ? device.ssid!.trim() : null);
+    final phoneSsid = (_env?.currentSsid?.trim().isNotEmpty == true)
+        ? _env!.currentSsid!.trim()
+        : null;
+
+    if (!isOnlineCloud && !isOnlineLan) {
+      return (
+        allowed: false,
+        message: isEs
+            ? 'El dispositivo está sin conexión. Debe estar en línea en tu misma red Wi-Fi para recibir credenciales por MQTT 5.'
+            : 'The device is offline. It must be online on your same Wi-Fi network to adopt credentials via MQTT 5.',
+        deviceSsid: deviceSsid,
+        phoneSsid: phoneSsid,
+      );
+    }
+
+    if (_env != null && !_env!.wifiEnabled) {
+      return (
+        allowed: false,
+        message: isEs
+            ? 'El Wi-Fi de tu teléfono está desactivado o usas datos móviles. Conéctate a la misma red Wi-Fi del dispositivo para cambiarla.'
+            : 'Your phone Wi-Fi is off or on cellular data. Connect to the same Wi-Fi network as the device first.',
+        deviceSsid: deviceSsid,
+        phoneSsid: phoneSsid,
+      );
+    }
+
+    if (phoneSsid != null &&
+        deviceSsid != null &&
+        phoneSsid.toLowerCase() != deviceSsid.toLowerCase()) {
+      return (
+        allowed: false,
+        message: isEs
+            ? 'No estás en la misma red Wi-Fi. El dispositivo está en "$deviceSsid" y tu teléfono en "$phoneSsid".'
+            : 'Not on the same Wi-Fi network. Device is on "$deviceSsid" while your phone is on "$phoneSsid".',
+        deviceSsid: deviceSsid,
+        phoneSsid: phoneSsid,
+      );
+    }
+
+    final phoneIp = _env?.currentIpv4?.trim();
+    final devIp = (_lanLocalIp?.trim().isNotEmpty == true
+            ? _lanLocalIp!.trim()
+            : null) ??
+        platformDev?.effectiveLocalIp ??
+        (device.hostIp.trim().isNotEmpty ? device.hostIp.trim() : null);
+    if (phoneIp != null &&
+        phoneIp.isNotEmpty &&
+        devIp != null &&
+        devIp.isNotEmpty &&
+        !_sameIpv4Subnet24(phoneIp, devIp)) {
+      return (
+        allowed: false,
+        message: isEs
+            ? 'Tu teléfono ($phoneIp) no está en el mismo segmento de red local que el dispositivo ($devIp).'
+            : 'Your phone ($phoneIp) is not on the same local subnet as the device ($devIp).',
+        deviceSsid: deviceSsid,
+        phoneSsid: phoneSsid,
+      );
+    }
+
+    final ssidMatched = phoneSsid != null &&
+        deviceSsid != null &&
+        phoneSsid.toLowerCase() == deviceSsid.toLowerCase();
+    final lanVerified = _lanReachable || device.onlineLan;
+
+    if (!ssidMatched && !lanVerified) {
+      return (
+        allowed: false,
+        message: isEs
+            ? 'No se pudo comprobar que tu teléfono esté en la misma red Wi-Fi local del dispositivo. Conéctate al mismo Wi-Fi y toca Verificar.'
+            : 'Could not verify that your phone shares the same local Wi-Fi network as the device. Connect to the same Wi-Fi and tap Verify.',
+        deviceSsid: deviceSsid,
+        phoneSsid: phoneSsid,
+      );
+    }
+
+    return (
+      allowed: true,
+      message: isEs
+          ? 'Misma red Wi-Fi local verificada • Envío cifrado por MQTT 5.0'
+          : 'Same local Wi-Fi verified • Dispatched over MQTT 5.0',
+      deviceSsid: deviceSsid,
+      phoneSsid: phoneSsid,
+    );
+  }
+
+  Future<void> _selectScannedNetwork(ScannedWifiNetwork net) async {
+    setState(() {
+      _ssidCtrl.text = net.ssid;
+      _isOpenNetwork = !net.isProtected;
+      _selectedSecurity = net.securityType;
+      _selectedBssid = net.bssid;
+      if (_isOpenNetwork) {
+        _pwdCtrl.clear();
+      }
+    });
+    if (!net.isProtected) return;
+    final store = widget.provisioningManager?.credentialStore;
+    if (store == null) return;
+    final saved = await store.findCredential(
+      ssid: net.ssid,
+      securityType: net.securityType,
+      bssid: net.bssid,
+    );
+    if (!mounted) return;
+    if (saved != null && _ssidCtrl.text.trim() == net.ssid) {
+      setState(() {
+        _pwdCtrl.text = saved.password;
+      });
+    }
+  }
+
+  Future<void> _submitWifiChange({
+    required PlatformDevice? platformDev,
+    required SwitchDevice device,
+    required String? verifiedPhoneSsid,
+  }) async {
+    final uiPrefs = UiPreferencesScope.of(context);
+    final s = uiPrefs.strings;
+    final lang = uiPrefs.language;
+    final targetSsid = _ssidCtrl.text.trim();
+    final targetPwd = _isOpenNetwork ? '' : _pwdCtrl.text;
+
+    final ssidValidation = ProvisioningValidators.validateSsid(targetSsid);
+    if (ssidValidation case Err(:final failure)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            PresentationLabels.sanitizeUserFacingError(
+              failure.toString(),
+              language: lang,
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    if (!_isOpenNetwork) {
+      if (targetPwd.length < 8) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              s.isEs
+                  ? 'La contraseña Wi-Fi debe tener al menos 8 caracteres.'
+                  : 'Wi-Fi password must be at least 8 characters.',
+            ),
+          ),
+        );
+        return;
+      }
+      final pwdValidation = ProvisioningValidators.validateWifiPassword(targetPwd);
+      if (pwdValidation case Err(:final failure)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              PresentationLabels.sanitizeUserFacingError(
+                failure.toString(),
+                language: lang,
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
+    setState(() => _submitting = true);
+    try {
+      if (platformDev != null && widget.platformFleetController != null) {
+        final effectiveClientSsid = verifiedPhoneSsid ??
+            (_lanReachable ? _lanSsid : null) ??
+            (device.onlineLan ? device.ssid : null);
+        final res = await widget.platformFleetController!.changeDeviceWifi(
+          platformDev,
+          ssid: targetSsid,
+          password: targetPwd,
+          clientWifiSsid: effectiveClientSsid,
+          lanProof: _lanProof ?? device.lanProof,
+        );
+        if (!mounted) return;
+        await res.fold(
+          onOk: (_) async {
+            final store = widget.provisioningManager?.credentialStore;
+            if (store != null) {
+              await store.saveOrUpdateCredential(
+                ssid: targetSsid,
+                password: targetPwd,
+                securityType: _isOpenNetwork
+                    ? WifiSecurityType.open
+                    : _selectedSecurity,
+                bssid: _selectedBssid,
+              );
+            }
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  s.isEs
+                      ? 'Credenciales enviadas por MQTT 5. El dispositivo adoptará "$targetSsid".'
+                      : 'Credentials sent via MQTT 5. The device will adopt "$targetSsid".',
+                ),
+              ),
+            );
+            Navigator.of(context).pop();
+          },
+          onErr: (f) async {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  PresentationLabels.sanitizeUserFacingError(
+                    f.toString(),
+                    language: lang,
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+        return;
+      }
+
+      if (widget.fleetController != null) {
+        final res = await widget.fleetController!.updateDeviceWifi(
+          device,
+          ssid: targetSsid,
+          password: targetPwd,
+        );
+        if (!mounted) return;
+        res.fold(
+          onOk: (_) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  s.isEs
+                      ? 'Red Wi-Fi actualizada correctamente.'
+                      : 'Wi-Fi network updated.',
+                ),
+              ),
+            );
+            Navigator.of(context).pop();
+          },
+          onErr: (f) => ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                PresentationLabels.sanitizeUserFacingError(
+                  f.toString(),
+                  language: lang,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
-    final device = widget.fleetController?.findById(widget.deviceId) ??
-        widget.platformFleetController
-            ?.findById(widget.deviceId)
-            ?.toSwitchDevice();
+    final listenables = <Listenable>[
+      if (widget.fleetController != null) widget.fleetController!,
+      if (widget.platformFleetController != null)
+        widget.platformFleetController!,
+    ];
 
-    return Scaffold(
-      backgroundColor: p.pageBg,
-      appBar: AppBar(title: Text(s.wifiUpdateTitle)),
-      body: device == null
-          ? Center(
+    return ListenableBuilder(
+      listenable: Listenable.merge(listenables),
+      builder: (context, _) {
+        final (platformDev, device) = _resolveDevices();
+        if (device == null) {
+          return Scaffold(
+            backgroundColor: p.pageBg,
+            appBar: AppBar(title: Text(s.wifiUpdateTitle)),
+            body: Center(
               child: Text(
                 s.isEs ? 'Interruptor no encontrado.' : 'Switch not found.',
               ),
-            )
-          : ListView(
-              padding: const EdgeInsets.all(AppTokens.spaceLg),
+            ),
+          );
+        }
+
+        final policy = _evaluateSameWifiPolicy(
+          platformDev: platformDev,
+          device: device,
+          isEs: s.isEs,
+        );
+        final isDeviceOnline =
+            (platformDev?.isOnline ?? false) || device.onlineLan || _lanReachable;
+
+        return Scaffold(
+          backgroundColor: p.pageBg,
+          appBar: AppBar(
+            title: Text(s.wifiUpdateTitle),
+            actions: <Widget>[
+              IconButton(
+                key: const Key('wifi_update_verify_btn'),
+                tooltip: s.isEs ? 'Verificar red local' : 'Verify local network',
+                onPressed: _inspecting
+                    ? null
+                    : () => _inspectLocalNetworkAndScan(forceScan: true),
+                icon: _inspecting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh_rounded),
+              ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(
+                AppTokens.spaceLg,
+                AppTokens.spaceLg,
+                AppTokens.spaceLg,
+                AppTokens.space2xl,
+              ),
               children: <Widget>[
-                if (widget.provisioningManager != null &&
-                    widget.platformFleetController != null) ...<Widget>[
-                  Container(
-                    padding: const EdgeInsets.all(AppTokens.spaceLg),
-                    decoration: BoxDecoration(
-                      color: p.brandTintFill,
-                      borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          s.isEs
-                              ? 'Asistente inteligente de red Wi-Fi'
-                              : 'Smart Wi-Fi Assistant',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: p.brandPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          s.isEs
-                              ? 'Escanea redes cercanas automáticamente y reutiliza tus contraseñas guardadas.'
-                              : 'Automatically scans nearby networks and reuses your saved credentials.',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-                        FilledButton.tonalIcon(
-                          onPressed: () {
-                            Navigator.of(context).pushReplacement(
-                              MaterialPageRoute<void>(
-                                builder: (_) => UnifiedOnboardingScreen(
-                                  provisioningManager:
-                                      widget.provisioningManager!,
-                                  platformFleetController:
-                                      widget.platformFleetController!,
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.wifi_find_rounded, size: 18),
-                          label: Text(
-                            s.isEs
-                                ? 'Elegir red detectada'
-                                : 'Choose detected network',
-                          ),
-                        ),
-                      ],
+                // Same-Wi-Fi Verification Banner
+                Container(
+                  key: const Key('wifi_update_policy_banner'),
+                  padding: const EdgeInsets.all(AppTokens.spaceLg),
+                  decoration: BoxDecoration(
+                    color: policy.allowed
+                        ? p.statusOnline.withValues(alpha: 0.10)
+                        : p.statusDanger.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(AppTokens.radiusLg),
+                    border: Border.all(
+                      color: policy.allowed
+                          ? p.statusOnline.withValues(alpha: 0.35)
+                          : p.statusDanger.withValues(alpha: 0.35),
                     ),
                   ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            policy.allowed
+                                ? Icons.verified_user_rounded
+                                : Icons.gpp_maybe_rounded,
+                            size: 20,
+                            color: policy.allowed
+                                ? p.statusOnline
+                                : p.statusDanger,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              policy.allowed
+                                  ? (s.isEs
+                                      ? 'Validación de red local aprobada'
+                                      : 'Local Wi-Fi validation passed')
+                                  : (s.isEs
+                                      ? 'Cambio de red bloqueado fuera de la red local'
+                                      : 'Wi-Fi change blocked outside local network'),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13.5,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        policy.message,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.35,
+                          color: p.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          _ValuePill(
+                            label: s.isEs
+                                ? 'Dispositivo: ${policy.deviceSsid ?? "Sin SSID"}'
+                                : 'Device: ${policy.deviceSsid ?? "Unknown"}',
+                            highlighted: policy.allowed,
+                          ),
+                          if (policy.phoneSsid != null)
+                            _ValuePill(
+                              label: s.isEs
+                                  ? 'Teléfono: ${policy.phoneSsid}'
+                                  : 'Phone: ${policy.phoneSsid}',
+                              highlighted: policy.allowed,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Nearby 2.4 GHz Wi-Fi Networks Picker
+                if (_scannedNetworks.isNotEmpty) ...<Widget>[
                   const SizedBox(height: AppTokens.spaceLg),
+                  _SectionHeader(
+                    label: s.isEs
+                        ? 'REDES WI-FI 2.4 GHZ DETECTADAS'
+                        : 'DETECTED 2.4 GHZ WI-FI NETWORKS',
+                  ),
+                  const SizedBox(height: AppTokens.spaceSm),
+                  _SettingsGroupCard(
+                    children: <Widget>[
+                      for (var i = 0; i < _scannedNetworks.length; i++) ...<
+                          Widget>[
+                        if (i > 0) Divider(color: p.dividerLine, height: 1),
+                        Builder(
+                          builder: (context) {
+                            final net = _scannedNetworks[i];
+                            final isSelected =
+                                _ssidCtrl.text.trim() == net.ssid;
+                            final isRemembered = _savedSsidsLower
+                                .contains(net.ssid.trim().toLowerCase());
+                            return ListTile(
+                              dense: true,
+                              selected: isSelected,
+                              leading: Icon(
+                                net.signalBars >= 3
+                                    ? Icons.wifi_rounded
+                                    : Icons.wifi_2_bar_rounded,
+                                color: isSelected
+                                    ? p.brandPrimary
+                                    : p.textSecondary,
+                              ),
+                              title: Text(
+                                net.ssid,
+                                style: TextStyle(
+                                  fontWeight: isSelected
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: isRemembered
+                                  ? Text(
+                                      s.isEs
+                                          ? 'Contraseña guardada disponible'
+                                          : 'Saved password available',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: p.brandPrimary,
+                                      ),
+                                    )
+                                  : null,
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  if (net.isProtected)
+                                    Icon(
+                                      Icons.lock_outline_rounded,
+                                      size: 16,
+                                      color: p.textSecondary,
+                                    ),
+                                  if (isSelected) ...<Widget>[
+                                    const SizedBox(width: 6),
+                                    Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 18,
+                                      color: p.brandPrimary,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              onTap: () => _selectScannedNetwork(net),
+                            );
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
                 ],
+
+                const SizedBox(height: AppTokens.spaceLg),
+                _SectionHeader(
+                  label: s.isEs
+                      ? 'NUEVA RED WI-FI DE DESTINO'
+                      : 'TARGET WI-FI NETWORK',
+                ),
+                const SizedBox(height: AppTokens.spaceSm),
                 Container(
                   padding: const EdgeInsets.all(AppTokens.spaceLg),
                   decoration: BoxDecoration(
@@ -1117,87 +1695,155 @@ class _DeviceWifiUpdateScreenState extends State<DeviceWifiUpdateScreen> {
                     border: Border.all(color: p.dividerLine),
                     boxShadow: p.cardShadows,
                   ),
-                  child: Column(
-                    children: <Widget>[
-                      TextField(
-                        controller: _ssidCtrl,
-                        decoration: InputDecoration(
-                          labelText: s.wifiSsidLabel,
-                          prefixIcon: Padding(
-                            padding: const EdgeInsets.all(13),
-                            child: Image.asset(
-                              AppAssets.wifiInputIcon,
-                              width: 20,
-                              height: 20,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        TextField(
+                          key: const Key('wifi_update_ssid_input'),
+                          controller: _ssidCtrl,
+                          enabled: policy.allowed && !_submitting,
+                          decoration: InputDecoration(
+                            labelText: s.wifiSsidLabel,
+                            hintText:
+                                s.isEs ? 'Red Wi-Fi 2.4 GHz' : '2.4 GHz SSID',
+                            prefixIcon: Padding(
+                              padding: const EdgeInsets.all(13),
+                              child: Image.asset(
+                                AppAssets.wifiInputIcon,
+                                width: 20,
+                                height: 20,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: AppTokens.spaceMd),
-                      TextField(
-                        controller: _pwdCtrl,
-                        obscureText: _obscure,
-                        decoration: InputDecoration(
-                          labelText: s.wifiPasswordLabel,
-                          prefixIcon: Padding(
-                            padding: const EdgeInsets.all(13),
-                            child: Image.asset(
-                              AppAssets.pwdInputIcon,
-                              width: 20,
-                              height: 20,
-                            ),
-                          ),
-                          suffixIcon: IconButton(
-                            onPressed: () =>
-                                setState(() => _obscure = !_obscure),
-                            icon: Image.asset(
-                              _obscure
-                                  ? AppAssets.pwdInvisibleIcon
-                                  : AppAssets.pwdVisibleIcon,
-                              width: 22,
-                              height: 18,
+                        const SizedBox(height: AppTokens.spaceSm),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: _isOpenNetwork,
+                          onChanged: (!policy.allowed || _submitting)
+                              ? null
+                              : (val) => setState(() {
+                                    _isOpenNetwork = val;
+                                    if (val) _pwdCtrl.clear();
+                                  }),
+                          title: Text(
+                            s.isEs
+                                ? 'Red abierta (sin contraseña)'
+                                : 'Open network (no password)',
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                        if (!_isOpenNetwork) ...<Widget>[
+                          const SizedBox(height: AppTokens.spaceSm),
+                          TextField(
+                            key: const Key('wifi_update_password_input'),
+                            controller: _pwdCtrl,
+                            enabled: policy.allowed && !_submitting,
+                            obscureText: _obscure,
+                            decoration: InputDecoration(
+                              labelText: s.wifiPasswordLabel,
+                              prefixIcon: Padding(
+                                padding: const EdgeInsets.all(13),
+                                child: Image.asset(
+                                  AppAssets.pwdInputIcon,
+                                  width: 20,
+                                  height: 20,
+                                ),
+                              ),
+                              suffixIcon: IconButton(
+                                onPressed: () =>
+                                    setState(() => _obscure = !_obscure),
+                                icon: Image.asset(
+                                  _obscure
+                                      ? AppAssets.pwdInvisibleIcon
+                                      : AppAssets.pwdVisibleIcon,
+                                  width: 22,
+                                  height: 18,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: AppTokens.spaceMd),
+                        Text(
+                          s.isEs
+                              ? 'El interruptor intentará conectarse a la nueva red y volverá automáticamente a la red anterior si falla la autenticación.'
+                              : 'The switch will adopt the new network and automatically roll back to the previous Wi-Fi if association fails.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+
                 const SizedBox(height: AppTokens.spaceXl),
-                FilledButton(
-                  onPressed: widget.fleetController == null
-                      ? null
-                      : () async {
-                          final res =
-                              await widget.fleetController!.updateDeviceWifi(
-                            device,
-                            ssid: _ssidCtrl.text,
-                            password: _pwdCtrl.text,
-                          );
-                          if (!context.mounted) return;
-                          res.fold(
-                            onOk: (_) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    s.isEs
-                                        ? 'Red Wi-Fi actualizada correctamente.'
-                                        : 'Wi-Fi network updated.',
-                                  ),
-                                ),
-                              );
-                              Navigator.of(context).pop();
-                            },
-                            onErr: (f) =>
-                                ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(f.toString())),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const Key('wifi_update_submit_btn'),
+                    onPressed: (!policy.allowed || _submitting)
+                        ? null
+                        : () => _submitWifiChange(
+                              platformDev: platformDev,
+                              device: device,
+                              verifiedPhoneSsid: policy.phoneSsid,
                             ),
-                          );
-                        },
-                  child: Text(s.selectWifiTitle),
+                    icon: _submitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.wifi_protected_setup_rounded),
+                    label: Text(
+                      s.isEs
+                          ? 'Cambiar red Wi-Fi por MQTT 5'
+                          : 'Update Wi-Fi via MQTT 5',
+                    ),
+                  ),
                 ),
+
+                if (!isDeviceOnline &&
+                    widget.provisioningManager != null &&
+                    widget.platformFleetController != null) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceLg),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pushReplacement(
+                        MaterialPageRoute<void>(
+                          builder: (_) => UnifiedOnboardingScreen(
+                            provisioningManager: widget.provisioningManager!,
+                            platformFleetController:
+                                widget.platformFleetController!,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.bluetooth_searching_rounded),
+                    label: Text(
+                      s.isEs
+                          ? 'Recuperar conexión por proximidad / punto de acceso'
+                          : 'Recover offline device via proximity / hotspot',
+                    ),
+                  ),
+                ],
               ],
             ),
+          ),
+        );
+      },
     );
   }
 }

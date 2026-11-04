@@ -27,14 +27,19 @@ import 'package:iot_app/domain/repositories/i_softap_provisioning_repository.dar
 import 'package:iot_app/infrastructure/api/iot_api_client.dart';
 import 'package:iot_app/infrastructure/ble/ble_gatt_provisioning_adapter.dart';
 import 'package:iot_app/domain/entities/platform_device.dart';
+import 'package:iot_app/domain/entities/wifi_network_entities.dart';
 import 'package:iot_app/infrastructure/onboarding/qr_nfc_matter_parser_adapter.dart';
 import 'package:iot_app/infrastructure/provisioning/provisioning_manager.dart';
 import 'package:iot_app/infrastructure/realtime/fleet_signalr_service.dart';
+import 'package:iot_app/infrastructure/storage/saved_wifi_credential_store.dart';
+import 'package:iot_app/infrastructure/wifi/native_wifi_scanner_adapter.dart';
 import 'package:iot_app/main.dart';
 import 'package:iot_app/presentation/l10n/app_strings.dart';
 import 'package:iot_app/presentation/l10n/presentation_labels.dart';
+import 'package:iot_app/presentation/screens/device_settings_screen.dart';
 import 'package:iot_app/presentation/screens/fleet_map_screen.dart';
 import 'package:iot_app/presentation/screens/platform_device_detail_screen.dart';
+import 'package:iot_app/presentation/screens/schedule_timer_screen.dart';
 import 'package:iot_app/presentation/screens/switch_detail_screen.dart';
 import 'package:iot_app/presentation/screens/unified_onboarding_screen.dart';
 import 'package:iot_app/presentation/theme/app_theme.dart';
@@ -1234,5 +1239,394 @@ void main() {
         expect(find.text('Apagado'), findsNWidgets(3));
       },
     );
+
+    testWidgets(
+      'Programación, Temporizador y Ciclo open isolated dedicated screens (no mixed tabs) and persist via PUT /devices/{id}/timers',
+      (tester) async {
+        var persistedTimers = <Map<String, dynamic>>[];
+
+        final storage = InMemorySessionStorage(
+          initialSession: const UserSession(
+            token: 'jwt-timers',
+            userId: 'u-1',
+            fullName: 'Jorge',
+            username: 'jorge',
+            email: 'jorge@iot.local',
+            tenantId: _tenantId,
+            role: 'Admin',
+          ),
+        );
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          initialBaseUrl: 'http://localhost:5000/api/v1',
+          httpClient: MockClient((req) async {
+            if (req.url.path.endsWith('/devices') && req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'items': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': _switchId,
+                      'serialNumber': 'B81B05BBBC2C',
+                      'name': 'Luz Sala',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Online',
+                      'capabilities': <String>['Switch'],
+                      'channelCount': 2,
+                      'wifiSsid': 'Casa_24G',
+                      'localIp': '192.168.2.50',
+                      'latestMetrics': <String, dynamic>{
+                        'B81B05BBBC2C-01_state_binary': 0.0,
+                        'B81B05BBBC2C-02_state_binary': 0.0,
+                        'devices_count': 2.0,
+                      },
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (req.url.path.endsWith('/devices/$_switchId/timers')) {
+              if (req.method == 'GET') {
+                return http.Response(
+                  jsonEncode(<String, dynamic>{'timers': persistedTimers}),
+                  200,
+                );
+              }
+              if (req.method == 'PUT') {
+                final body = jsonDecode(req.body) as Map<String, dynamic>;
+                persistedTimers = (body['timers'] as List<dynamic>)
+                    .cast<Map<String, dynamic>>();
+                return http.Response(
+                  jsonEncode(<String, dynamic>{
+                    'timers': persistedTimers,
+                    'deliveredViaMqtt': true,
+                  }),
+                  200,
+                );
+              }
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: FleetSignalRService(),
+        );
+        await fleet.refreshDevices();
+
+        // 1. Open SwitchDetailScreen -> tap Programación
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            SwitchDetailScreen(
+              deviceId: _switchId,
+              platformDeviceId: _switchId,
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('switch_detail_schedule_btn')));
+        await tester.pumpAndSettle();
+
+        // Must be inside SwitchScheduleScreen ONLY — never rendering Temporizador or Ciclo tabs
+        expect(find.byType(SwitchScheduleScreen), findsOneWidget);
+        expect(find.byType(SwitchCountdownScreen), findsNothing);
+        expect(find.byType(SwitchLoopTimerScreen), findsNothing);
+        expect(find.text('Temporizador'), findsNothing);
+        expect(find.text('Ciclo'), findsNothing);
+
+        // Add a recurring schedule via the bottom sheet
+        await tester.tap(find.byKey(const Key('schedule_add_btn')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('schedule_save_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('schedule_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(persistedTimers, hasLength(1));
+        expect(persistedTimers.first['type'], 'repeat');
+
+        // Pop back to SwitchDetailScreen
+        Navigator.of(tester.element(find.byType(SwitchScheduleScreen))).pop();
+        await tester.pumpAndSettle();
+
+        // 2. Tap Temporizador -> isolated SwitchCountdownScreen
+        await tester.tap(find.byKey(const Key('switch_detail_timer_btn')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SwitchCountdownScreen), findsOneWidget);
+        expect(find.byType(SwitchScheduleScreen), findsNothing);
+        expect(find.text('Ciclo'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('countdown_add_btn')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('countdown_save_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('countdown_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(persistedTimers, hasLength(2));
+        expect(persistedTimers.any((t) => t['type'] == 'once'), isTrue);
+
+        Navigator.of(tester.element(find.byType(SwitchCountdownScreen))).pop();
+        await tester.pumpAndSettle();
+
+        // 3. Tap Ciclo -> isolated SwitchLoopTimerScreen
+        await tester.tap(find.byKey(const Key('switch_detail_loop_btn')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SwitchLoopTimerScreen), findsOneWidget);
+        expect(find.byType(SwitchScheduleScreen), findsNothing);
+        expect(find.text('Temporizador'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('loop_add_btn')));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('loop_save_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('loop_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(persistedTimers, hasLength(3));
+        expect(persistedTimers.any((t) => t['type'] == 'duration'), isTrue);
+      },
+    );
+
+    testWidgets(
+      'DeviceWifiUpdateScreen blocks Wi-Fi changes when phone is on another Wi-Fi and dispatches POST /devices/{id}/wifi on same Wi-Fi',
+      (tester) async {
+        Map<String, dynamic>? postedWifiPayload;
+
+        final storage = InMemorySessionStorage(
+          initialSession: const UserSession(
+            token: 'jwt-wifi',
+            userId: 'u-1',
+            fullName: 'Jorge',
+            username: 'jorge',
+            email: 'jorge@iot.local',
+            tenantId: _tenantId,
+            role: 'Admin',
+          ),
+        );
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          initialBaseUrl: 'http://localhost:5000/api/v1',
+          httpClient: MockClient((req) async {
+            if (req.url.path.endsWith('/devices') && req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'items': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': _switchId,
+                      'serialNumber': 'B81B05BBBC2C',
+                      'name': 'Luz Sala',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Online',
+                      'capabilities': <String>['Switch'],
+                      'wifiSsid': 'Casa_24G',
+                      'localIp': '192.168.2.50',
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (req.url.path.endsWith('/devices/$_switchId/wifi') &&
+                req.method == 'POST') {
+              postedWifiPayload = jsonDecode(req.body) as Map<String, dynamic>;
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'status': 'Dispatched',
+                  'targetSsid': postedWifiPayload!['ssid'],
+                }),
+                202,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+        apiClient.setSessionInMemory(await storage.readSession());
+
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: FleetSignalRService(),
+        );
+        await fleet.refreshDevices();
+
+        final fakeWifiScanner = _ControllableWifiScanner(
+          currentSsid: 'RedVecino',
+          currentIpv4: '10.0.0.25',
+        );
+        final credStore = SavedWifiCredentialStore();
+        credStore.bindAccountSession(tenantId: _tenantId, userId: 'u-1');
+
+        final manager = ProvisioningManager(
+          apiClient: apiClient,
+          strategies: const <IProvisioningStrategy>[
+            ManualClaimProvisioningStrategy(),
+          ],
+          wifiScanner: fakeWifiScanner,
+          credentialStore: credStore,
+        );
+
+        // 1. Phone is on "RedVecino" while device is on "Casa_24G" -> MUST block
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            DeviceWifiUpdateScreen(
+              deviceId: _switchId,
+              platformDeviceId: _switchId,
+              platformFleetController: fleet,
+              provisioningManager: manager,
+              lanProbeOverride: (_) async => (
+                reachable: false,
+                ssid: null,
+                localIp: null,
+                lanProof: null,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('wifi_update_submit_btn')),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        final blockedBtn = tester.widget<ButtonStyleButton>(
+          find.byKey(const Key('wifi_update_submit_btn')),
+        );
+        expect(blockedBtn.onPressed, isNull);
+        expect(postedWifiPayload, isNull);
+
+        // 2. Connect phone to same "Casa_24G" network & tap verify -> unlocks MQTT 5 update
+        fakeWifiScanner
+          ..currentSsid = 'Casa_24G'
+          ..currentIpv4 = '192.168.2.160';
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            DeviceWifiUpdateScreen(
+              deviceId: _switchId,
+              platformDeviceId: _switchId,
+              platformFleetController: fleet,
+              provisioningManager: manager,
+              lanProbeOverride: (_) async => (
+                reachable: true,
+                ssid: 'Casa_24G',
+                localIp: '192.168.2.50',
+                lanProof: '0123456789abcdef0123456789abcdef',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('wifi_update_verify_btn')));
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('wifi_update_ssid_input')),
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.enterText(
+          find.byKey(const Key('wifi_update_ssid_input')),
+          'Casa_Nueva_24G',
+        );
+        await tester.enterText(
+          find.byKey(const Key('wifi_update_password_input')),
+          'ClaveSegura2026',
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('wifi_update_submit_btn')),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        final unlockedBtn = tester.widget<ButtonStyleButton>(
+          find.byKey(const Key('wifi_update_submit_btn')),
+        );
+        expect(unlockedBtn.onPressed, isNotNull);
+        await tester.tap(find.byKey(const Key('wifi_update_submit_btn')));
+        await tester.pumpAndSettle();
+
+        expect(postedWifiPayload, isNotNull);
+        expect(postedWifiPayload!['ssid'], 'Casa_Nueva_24G');
+        expect(postedWifiPayload!['password'], 'ClaveSegura2026');
+        expect(postedWifiPayload!['clientWifiSsid'], 'Casa_24G');
+        expect(
+          postedWifiPayload!['lanProof'],
+          '0123456789abcdef0123456789abcdef',
+        );
+      },
+    );
   });
+}
+
+final class _ControllableWifiScanner implements IWifiScannerService {
+  _ControllableWifiScanner({
+    required this.currentSsid,
+    required this.currentIpv4,
+  });
+
+  String? currentSsid;
+  String? currentIpv4;
+
+  @override
+  Future<WifiEnvironmentSnapshot> getEnvironment() async {
+    return WifiEnvironmentSnapshot(
+      platform: 'android',
+      scanSupported: true,
+      wifiEnabled: true,
+      bluetoothEnabled: true,
+      locationServiceEnabled: true,
+      hasFineLocationPermission: true,
+      hasNearbyWifiPermission: true,
+      hasBluetoothPermissions: true,
+      currentSsid: currentSsid,
+      currentIpv4: currentIpv4,
+    );
+  }
+
+  @override
+  Future<bool> requestWifiScanPermissions() async => true;
+
+  @override
+  Future<WifiScanOutcome> scanNetworks({bool forceRefresh = false}) async {
+    return const WifiScanOutcome(
+      networks: <ScannedWifiNetwork>[
+        ScannedWifiNetwork(
+          ssid: 'Casa_Nueva_24G',
+          securityType: WifiSecurityType.wpa2,
+          rssi: -48,
+          is24Ghz: true,
+        ),
+      ],
+      scanSupported: true,
+      wifiEnabled: true,
+      locationServiceEnabled: true,
+      permissionGranted: true,
+    );
+  }
+
+  @override
+  Future<Result<void>> connectToHotspot({
+    required String ssid,
+    String? password,
+    bool isOpen = false,
+    Duration timeout = const Duration(seconds: 22),
+  }) async =>
+      const Ok(null);
+
+  @override
+  Future<void> disconnectHotspot() async {}
+
+  @override
+  Future<void> acquireMulticastLock() async {}
+
+  @override
+  Future<void> releaseMulticastLock() async {}
+
+  @override
+  Future<void> openSystemSettings(String target) async {}
 }

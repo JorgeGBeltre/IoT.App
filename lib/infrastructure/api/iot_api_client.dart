@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import '../../core/errors/app_failure.dart';
 import '../../core/result/result.dart';
 import '../../domain/entities/platform_device.dart';
+import '../../domain/entities/switch_device.dart';
 import '../../domain/entities/user_session.dart';
 
 /// Port for secure persistence of authenticated user session & server base URL.
@@ -984,6 +985,109 @@ final class IotApiClient {
       return Ok(out);
     } catch (e) {
       return Err(TransportFailure('Error al consultar historial de ubicación: $e'));
+    }
+  }
+
+  Future<Result<List<ScheduledTimer>>> getDeviceTimers(String deviceId) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.get(_uri('/devices/$deviceId/timers'), headers: headers),
+      );
+      if (res.statusCode != 200) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      final rawTimers = decoded?['timers'];
+      if (rawTimers is! List) return const Ok(<ScheduledTimer>[]);
+      final out = <ScheduledTimer>[];
+      for (final item in rawTimers) {
+        if (item is Map<String, dynamic>) {
+          out.add(ScheduledTimer.fromJson(item));
+        } else if (item is Map) {
+          out.add(
+            ScheduledTimer.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          );
+        }
+      }
+      return Ok(out);
+    } catch (e) {
+      return Err(TransportFailure('No se pudieron cargar los temporizadores: $e'));
+    }
+  }
+
+  Future<Result<List<ScheduledTimer>>> updateDeviceTimers({
+    required String deviceId,
+    required List<ScheduledTimer> timers,
+  }) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.put(
+          _uri('/devices/$deviceId/timers'),
+          headers: headers,
+          body: jsonEncode(<String, dynamic>{
+            'timers': timers.map((t) => t.toApiJson()).toList(),
+          }),
+        ),
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      final rawTimers = decoded?['timers'];
+      if (rawTimers is List) {
+        final parsed = <ScheduledTimer>[
+          for (final item in rawTimers)
+            if (item is Map<String, dynamic>)
+              ScheduledTimer.fromJson(item)
+            else if (item is Map)
+              ScheduledTimer.fromJson(
+                item.map((k, v) => MapEntry(k.toString(), v)),
+              ),
+        ];
+        return Ok(parsed);
+      }
+      return Ok(timers);
+    } catch (e) {
+      return Err(TransportFailure('No se pudo guardar la programación: $e'));
+    }
+  }
+
+  Future<Result<String>> changeDeviceWifi({
+    required String deviceId,
+    required String ssid,
+    required String password,
+    String? clientWifiSsid,
+    String? lanProof,
+    String clientPlatform = 'mobile',
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'ssid': ssid.trim(),
+        'password': password,
+        'clientPlatform': clientPlatform,
+        if (clientWifiSsid != null && clientWifiSsid.trim().isNotEmpty)
+          'clientWifiSsid': clientWifiSsid.trim(),
+        if (lanProof != null && lanProof.trim().isNotEmpty)
+          'lanProof': lanProof.trim(),
+      };
+      final res = await _sendAuthorized(
+        (headers) => _http.post(
+          _uri('/devices/$deviceId/wifi'),
+          headers: headers,
+          body: jsonEncode(body),
+        ),
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      return Ok((decoded?['requestId'] ?? '').toString());
+    } catch (e) {
+      return Err(
+        TransportFailure('No se pudo cambiar la red Wi-Fi del dispositivo: $e'),
+      );
     }
   }
 

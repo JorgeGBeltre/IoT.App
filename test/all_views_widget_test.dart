@@ -443,6 +443,18 @@ void main() {
             deviceId: '1000ae6123',
             fleetController: deps.fleet,
           ),
+          SwitchScheduleScreen(
+            deviceId: '1000ae6123',
+            fleetController: deps.fleet,
+          ),
+          SwitchCountdownScreen(
+            deviceId: '1000ae6123',
+            fleetController: deps.fleet,
+          ),
+          SwitchLoopTimerScreen(
+            deviceId: '1000ae6123',
+            fleetController: deps.fleet,
+          ),
           DeviceSettingsScreen(
             deviceId: '1000ae6123',
             fleetController: deps.fleet,

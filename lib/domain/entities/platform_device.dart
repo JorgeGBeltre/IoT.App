@@ -118,6 +118,9 @@ final class PlatformDevice {
     this.latestMetrics = const <String, Object?>{},
     this.latestPosition,
     this.lastCommunication,
+    this.wifiSsid = '',
+    this.localIp = '',
+    this.timers = const <ScheduledTimer>[],
     this.localSwitch,
   });
 
@@ -133,7 +136,28 @@ final class PlatformDevice {
   final Map<String, Object?> latestMetrics;
   final DevicePosition? latestPosition;
   final DateTime? lastCommunication;
+  final String wifiSsid;
+  final String localIp;
+  final List<ScheduledTimer> timers;
   final SwitchDevice? localSwitch;
+
+  String get effectiveWifiSsid {
+    if (localSwitch?.ssid != null && localSwitch!.ssid!.trim().isNotEmpty) {
+      return localSwitch!.ssid!.trim();
+    }
+    if (wifiSsid.trim().isNotEmpty) return wifiSsid.trim();
+    final metricSsid = latestMetrics['wifi_ssid']?.toString().trim();
+    return (metricSsid != null && metricSsid.isNotEmpty) ? metricSsid : '';
+  }
+
+  String get effectiveLocalIp {
+    if (localSwitch != null && localSwitch!.hostIp.trim().isNotEmpty) {
+      return localSwitch!.hostIp.trim();
+    }
+    if (localIp.trim().isNotEmpty) return localIp.trim();
+    final metricIp = latestMetrics['local_ip']?.toString().trim();
+    return (metricIp != null && metricIp.isNotEmpty) ? metricIp : '';
+  }
 
   bool get isOnline {
     final norm = operationalStatus.toLowerCase();
@@ -458,6 +482,9 @@ final class PlatformDevice {
     Map<String, Object?>? latestMetrics,
     DevicePosition? latestPosition,
     DateTime? lastCommunication,
+    String? wifiSsid,
+    String? localIp,
+    List<ScheduledTimer>? timers,
     SwitchDevice? localSwitch,
   }) {
     return PlatformDevice(
@@ -473,6 +500,9 @@ final class PlatformDevice {
       latestMetrics: latestMetrics ?? this.latestMetrics,
       latestPosition: latestPosition ?? this.latestPosition,
       lastCommunication: lastCommunication ?? this.lastCommunication,
+      wifiSsid: wifiSsid ?? this.wifiSsid,
+      localIp: localIp ?? this.localIp,
+      timers: timers ?? this.timers,
       localSwitch: localSwitch ?? this.localSwitch,
     );
   }
@@ -535,6 +565,8 @@ final class PlatformDevice {
       latestMetrics: metrics,
       latestPosition: pos,
       lastCommunication: lastComm ?? pos?.recordedAt,
+      wifiSsid: (json['wifiSsid'] ?? metrics['wifi_ssid'] ?? '').toString(),
+      localIp: (json['localIp'] ?? metrics['local_ip'] ?? '').toString(),
       localSwitch: localSwitch,
     );
   }
@@ -562,6 +594,9 @@ final class PlatformDevice {
         if (sw.telemetry?.dayKwh != null)
           'energy_day_kwh': sw.telemetry!.dayKwh,
       },
+      wifiSsid: sw.ssid ?? '',
+      localIp: sw.hostIp,
+      timers: sw.timers,
       localSwitch: sw,
     );
   }
@@ -575,21 +610,28 @@ final class PlatformDevice {
     final chStates = <int, bool>{
       for (var ch = 1; ch <= totalCh; ch++) ch: isChannelOn(ch),
     };
+    final resolvedSsid = effectiveWifiSsid;
+    final resolvedIp = effectiveLocalIp;
+    final resolvedTimers =
+        timers.isNotEmpty ? timers : (local?.timers ?? const <ScheduledTimer>[]);
     if (local != null) {
       return local.copyWith(
         name: name.trim().isNotEmpty ? name : local.name,
+        hostIp: local.hostIp.trim().isNotEmpty ? local.hostIp : resolvedIp,
         room: room.trim().isNotEmpty ? room : local.room,
         model: model.trim().isNotEmpty ? model : local.model,
         relayOn: isChannelOn(1),
         channelCount: totalCh,
         channelStates: chStates,
+        ssid: resolvedSsid.isNotEmpty ? resolvedSsid : local.ssid,
+        timers: resolvedTimers,
         telemetry: powerTelemetry ?? local.telemetry,
       );
     }
     return SwitchDevice(
       deviceId: resolvedChip,
       name: name,
-      hostIp: '',
+      hostIp: resolvedIp,
       room: room,
       model: model.trim().isNotEmpty ? model : 'Smart Switch',
       firmwareVersion:
@@ -601,6 +643,8 @@ final class PlatformDevice {
       pulse: pulseConfig,
       sledOnline: sledOnline,
       rssiDbm: rssiDbm,
+      ssid: resolvedSsid.isNotEmpty ? resolvedSsid : null,
+      timers: resolvedTimers,
       telemetry: powerTelemetry,
       onlineLan: false,
     );

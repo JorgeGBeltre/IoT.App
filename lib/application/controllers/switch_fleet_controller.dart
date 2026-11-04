@@ -183,6 +183,12 @@ final class SwitchFleetController extends ChangeNotifier {
           cloud.name.trim().isNotEmpty ? cloud.name : existing.name;
       final mergedRoom =
           cloud.room.trim().isNotEmpty ? cloud.room : existing.room;
+      final mergedHostIp =
+          existing.hostIp.trim().isNotEmpty ? existing.hostIp : cloud.hostIp;
+      final mergedSsid =
+          (existing.ssid != null && existing.ssid!.trim().isNotEmpty)
+              ? existing.ssid
+              : cloud.ssid;
       final mergedRelay = existing.onlineLan ? existing.relayOn : cloud.relayOn;
       final mergedChannels = cloud.channelCount > existing.channelCount
           ? cloud.channelCount
@@ -191,20 +197,28 @@ final class SwitchFleetController extends ChangeNotifier {
           existing.onlineLan && existing.channelStates.isNotEmpty
               ? existing.channelStates
               : <int, bool>{...existing.channelStates, ...cloud.channelStates};
+      final mergedTimers =
+          cloud.timers.isNotEmpty ? cloud.timers : existing.timers;
       final mergedTelemetry = existing.telemetry ?? cloud.telemetry;
 
       if (existing.name != mergedName ||
           existing.room != mergedRoom ||
+          existing.hostIp != mergedHostIp ||
+          existing.ssid != mergedSsid ||
           existing.relayOn != mergedRelay ||
           existing.channelCount != mergedChannels ||
           existing.channelStates.length != mergedChannelStates.length ||
+          existing.timers.length != mergedTimers.length ||
           (existing.telemetry == null && mergedTelemetry != null)) {
         next[idx] = existing.copyWith(
           name: mergedName,
           room: mergedRoom,
+          hostIp: mergedHostIp,
+          ssid: mergedSsid,
           relayOn: mergedRelay,
           channelCount: mergedChannels,
           channelStates: mergedChannelStates,
+          timers: mergedTimers,
           telemetry: mergedTelemetry,
         );
         changed = true;
