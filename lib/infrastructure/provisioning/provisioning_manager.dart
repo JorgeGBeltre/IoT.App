@@ -1357,6 +1357,7 @@ final class ProvisioningManager extends ChangeNotifier {
         cloudBundle = claimRes.valueOrNull
             ?.resolveEffectiveHostForApi(_apiClient.apiHost);
       } else if (initialChipId.isNotEmpty) {
+        final preDetectedChannels = resolvedCandidate?.inspection?.channelCount;
         final provRes = await _apiClient.provisionDevice(
           chipId: initialChipId,
           macAddress: resolvedCandidate?.macOrBssid,
@@ -1367,6 +1368,10 @@ final class ProvisioningManager extends ChangeNotifier {
           // Never transmit Wi-Fi credentials to the cloud backend
           wifiSsid: null,
           wifiPassword: null,
+          deviceParameters:
+              (preDetectedChannels != null && preDetectedChannels > 1)
+                  ? <String, String?>{'channel_count': '$preDetectedChannels'}
+                  : null,
         );
         if (provRes case Ok(:final value)) {
           cloudBundle = value.resolveEffectiveHostForApi(_apiClient.apiHost);
@@ -1519,6 +1524,9 @@ final class ProvisioningManager extends ChangeNotifier {
     final bundleWasMintedAfterTransfer = cloudBundle == null;
 
     if (cloudBundle == null) {
+      final postDetectedChannels =
+          transferredCandidate.inspection?.channelCount ??
+              resolvedCandidate?.inspection?.channelCount;
       final provRes = await _apiClient.provisionDevice(
         chipId: transferredCandidate.id,
         macAddress: transferredCandidate.macOrBssid,
@@ -1531,6 +1539,10 @@ final class ProvisioningManager extends ChangeNotifier {
         pairingMode: _apiPairingModeName(request.method),
         wifiSsid: null,
         wifiPassword: null,
+        deviceParameters:
+            (postDetectedChannels != null && postDetectedChannels > 1)
+                ? <String, String?>{'channel_count': '$postDetectedChannels'}
+                : null,
       );
       if (provRes case Err(:final failure)) {
         final classified = _classifyCloudFailure(

@@ -142,6 +142,7 @@ final class DeviceStateInspection {
     this.inProvisioningMode = false,
     this.configuredSsid,
     this.lastWifiError,
+    this.channelCount,
     this.compatibleMethods = const <ProvisioningMethodId>[
       ProvisioningMethodId.bleQuickPair,
       ProvisioningMethodId.wifiHotspot,
@@ -158,6 +159,7 @@ final class DeviceStateInspection {
   final bool inProvisioningMode;
   final String? configuredSsid;
   final String? lastWifiError;
+  final int? channelCount;
   final List<ProvisioningMethodId> compatibleMethods;
 
   DeviceOnboardingCase get onboardingCase => switch (status) {
@@ -326,6 +328,34 @@ final class DeviceStateInspection {
     final model =
         (map['device_type'] ?? map['model'] ?? fallbackModel)?.toString();
 
+    int? parsedChannels;
+    for (final key in const <String>[
+      'channel_count',
+      'devices_count',
+      'channels',
+    ]) {
+      final raw = map[key];
+      if (raw is num && raw >= 1 && raw <= 16) {
+        parsedChannels = raw.round();
+        break;
+      }
+      if (raw != null) {
+        final n = int.tryParse(raw.toString().trim());
+        if (n != null && n >= 1 && n <= 16) {
+          parsedChannels = n;
+          break;
+        }
+      }
+    }
+    if (parsedChannels == null &&
+        map['switches'] is List &&
+        (map['switches'] as List).isNotEmpty) {
+      final len = (map['switches'] as List).length;
+      if (len >= 1 && len <= 16) {
+        parsedChannels = len;
+      }
+    }
+
     final status = DeviceConfigurationStatus.fromWire(
       rawConfigState,
       hasWifiCredentials: hasWifi,
@@ -348,6 +378,7 @@ final class DeviceStateInspection {
           ? configuredSsid
           : null,
       lastWifiError: (lastErr != null && lastErr.isNotEmpty) ? lastErr : null,
+      channelCount: parsedChannels,
       compatibleMethods: resolveCompatibleMethods(
         model: model,
         declaredWireMethods: wireMethods,

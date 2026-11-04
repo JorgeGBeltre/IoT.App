@@ -632,7 +632,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         device: device,
                         busy: pf.isBusy(device.id),
                         onToggleSwitch: device.isSwitch
-                            ? () => pf.toggleSwitchChannel(device)
+                            ? () => device.channelCount > 1
+                                ? pf.setAllSwitchChannels(
+                                    device,
+                                    turnOn: !device.anyChannelOn,
+                                  )
+                                : pf.toggleSwitchChannel(device)
                             : null,
                         onOpenMap: device.hasCoordinates
                             ? () => setState(() {
@@ -804,8 +809,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       return SwitchDeviceCard(
                         device: sw,
                         busy: widget.fleetController.isBusy(sw.deviceId),
-                        onToggleRelay: () =>
-                            widget.fleetController.toggleRelay(sw),
+                        onToggleRelay: () => sw.channelCount > 1
+                            ? widget.fleetController.setAllChannels(
+                                sw,
+                                turnOn: !sw.anyChannelOn,
+                              )
+                            : widget.fleetController.toggleRelay(sw),
                         onOpenDetails: () {
                           Navigator.of(context).push(
                             MaterialPageRoute<void>(
@@ -857,16 +866,27 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
 
     final isPureSwitch =
         device.primaryCategory == PlatformDeviceCategory.smartSwitch;
-    final isPrimaryOn = device.isChannelOn(1);
+    final isAnyOn = device.anyChannelOn;
+    final activeChannels = device.channelCount > 1
+        ? List<int>.generate(device.channelCount, (i) => i + 1)
+            .where((ch) => device.isChannelOn(ch))
+            .length
+        : (device.isChannelOn(1) ? 1 : 0);
 
     String subtitleMetric = PresentationLabels.formatCategoryLabel(
       device.category,
       language: lang,
     );
     if (device.isSwitch && device.activePowerW != null) {
-      subtitleMetric = '${device.activePowerW!.toStringAsFixed(1)} W';
+      subtitleMetric = device.channelCount > 1
+          ? '${device.activePowerW!.toStringAsFixed(1)} W • $activeChannels/${device.channelCount} CH'
+          : '${device.activePowerW!.toStringAsFixed(1)} W';
+    } else if (device.isSwitch && device.channelCount > 1) {
+      subtitleMetric = es
+          ? '$activeChannels/${device.channelCount} canales activos'
+          : '$activeChannels/${device.channelCount} channels ON';
     } else if (device.isSwitch) {
-      subtitleMetric = isPrimaryOn
+      subtitleMetric = isAnyOn
           ? (es ? 'Encendido' : 'ON')
           : (es ? 'Apagado' : 'OFF');
     } else if (device.isGps && device.position?.speedKph != null) {
@@ -1017,7 +1037,7 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
                         )
                       : Semantics(
                           button: true,
-                          toggled: isPrimaryOn,
+                          toggled: isAnyOn,
                           label: device.name,
                           child: InkWell(
                             key: Key('home_toggle_${device.id}'),
@@ -1028,7 +1048,7 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
                               width: 58,
                               height: 34,
                               child: Image.asset(
-                                isPrimaryOn
+                                isAnyOn
                                     ? AppAssets.switchBtnOn
                                     : AppAssets.switchBtnOff,
                                 fit: BoxFit.contain,

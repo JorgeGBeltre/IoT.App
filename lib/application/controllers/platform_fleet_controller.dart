@@ -186,11 +186,13 @@ final class PlatformFleetController extends ChangeNotifier {
 
     try {
       var lanSucceeded = false;
-      if (channel == 1 &&
-          device.localSwitch != null &&
+      if (device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null) {
-        final lanRes = await _localSwitches.toggleRelay(device.localSwitch!);
+        final lanRes = await _localSwitches.toggleRelay(
+          device.localSwitch!,
+          channel: channel,
+        );
         lanSucceeded = lanRes.isOk;
         if (lanSucceeded && !_looksLikeUuid(device.id)) {
           _applyOptimisticChannelState(device.id, channel, targetState);
@@ -212,6 +214,49 @@ final class PlatformFleetController extends ChangeNotifier {
       );
       if (res.isOk || lanSucceeded) {
         _applyOptimisticChannelState(device.id, channel, targetState);
+        return const Ok(null);
+      }
+      _lastError = res.failureOrNull;
+      return Err(res.failureOrNull!);
+    } finally {
+      _busyDeviceIds.remove(device.id);
+      notifyListeners();
+    }
+  }
+
+  Future<Result<void>> setAllSwitchChannels(
+    PlatformDevice device, {
+    required bool turnOn,
+  }) async {
+    _busyDeviceIds.add(device.id);
+    notifyListeners();
+
+    try {
+      var lanSucceeded = false;
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final lanRes = await _localSwitches.setAllChannels(
+          device.localSwitch!,
+          turnOn: turnOn,
+        );
+        lanSucceeded = lanRes.isOk;
+        if (lanSucceeded && !_looksLikeUuid(device.id)) {
+          _applyOptimisticAllChannelsState(device.id, turnOn);
+          return const Ok(null);
+        }
+      }
+
+      final res = await _apiClient.sendCommand(
+        deviceId: device.id,
+        commandName: 'SET_POWER_ALL',
+        payload: <String, dynamic>{
+          'state': turnOn ? 'ON' : 'OFF',
+          'switch': turnOn ? 'on' : 'off',
+        },
+      );
+      if (res.isOk || lanSucceeded) {
+        _applyOptimisticAllChannelsState(device.id, turnOn);
         return const Ok(null);
       }
       _lastError = res.failureOrNull;
@@ -464,11 +509,31 @@ final class PlatformFleetController extends ChangeNotifier {
     if (idx < 0) return;
     final current = _cloudDevices[idx];
     final nextMetrics = Map<String, Object?>.of(current.latestMetrics);
-    if (current.channelCount <= 1 && channel <= 1) {
+    if (channel <= 1) {
       nextMetrics['switch'] = isOn;
       nextMetrics['relay'] = isOn;
-    } else {
-      nextMetrics['switch_$channel'] = isOn;
+      nextMetrics['relay_state'] = isOn ? 1 : 0;
+    }
+    nextMetrics['switch_$channel'] = isOn;
+    nextMetrics['relay_state_$channel'] = isOn ? 1 : 0;
+    final next = List<PlatformDevice>.of(_cloudDevices);
+    next[idx] = current.copyWith(latestMetrics: nextMetrics);
+    _cloudDevices = next;
+    _syncSwitchesToLocal();
+  }
+
+  void _applyOptimisticAllChannelsState(String deviceId, bool isOn) {
+    final idx = _cloudDevices.indexWhere((d) => d.id == deviceId);
+    if (idx < 0) return;
+    final current = _cloudDevices[idx];
+    final total = current.channelCount;
+    final nextMetrics = Map<String, Object?>.of(current.latestMetrics);
+    nextMetrics['switch'] = isOn;
+    nextMetrics['relay'] = isOn;
+    nextMetrics['relay_state'] = isOn ? 1 : 0;
+    for (var ch = 1; ch <= total; ch++) {
+      nextMetrics['switch_$ch'] = isOn;
+      nextMetrics['relay_state_$ch'] = isOn ? 1 : 0;
     }
     final next = List<PlatformDevice>.of(_cloudDevices);
     next[idx] = current.copyWith(latestMetrics: nextMetrics);
@@ -553,6 +618,16 @@ final class PlatformFleetController extends ChangeNotifier {
             ...current.latestMetrics,
             ...evt.metrics,
           };
+          for (final countKey in const <String>[
+            'channel_count',
+            'devices_count',
+          ]) {
+            final prevV = current.latestMetrics[countKey];
+            final nextV = evt.metrics[countKey];
+            if (prevV is num && nextV is num && prevV > nextV) {
+              mergedMetrics[countKey] = prevV;
+            }
+          }
           final next = List<PlatformDevice>.of(_cloudDevices);
           next[idx] = current.copyWith(
             latestMetrics: mergedMetrics,

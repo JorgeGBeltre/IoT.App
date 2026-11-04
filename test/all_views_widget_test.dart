@@ -250,8 +250,14 @@ final class _FakeLanRepo implements ILanSwitchRepository {
   Future<Result<SwitchDevice>> setRelayState(
     SwitchDevice device, {
     required bool turnOn,
+    int? channel,
+    bool allChannels = false,
   }) async =>
-      Ok(device.copyWith(relayOn: turnOn));
+      Ok(
+        allChannels
+            ? device.withAllChannelsState(turnOn)
+            : device.withChannelState(channel ?? 1, turnOn),
+      );
 
   @override
   Future<Result<SwitchDevice>> setStartupMode(

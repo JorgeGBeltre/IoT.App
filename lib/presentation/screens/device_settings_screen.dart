@@ -213,11 +213,20 @@ class DeviceSettingsScreen extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge(listenables),
       builder: (context, _) {
-        final platformDev = platformFleetController?.findById(
+        final rawPlatformDev = platformFleetController?.findById(
           platformDeviceId ?? deviceId,
         );
-        final device =
-            platformDev?.toSwitchDevice() ?? fleetController?.findById(deviceId);
+        final localDev = fleetController?.findById(
+          rawPlatformDev?.chipId.isNotEmpty == true
+              ? rawPlatformDev!.chipId
+              : deviceId,
+        );
+        final platformDev = (rawPlatformDev != null &&
+                localDev != null &&
+                rawPlatformDev.localSwitch == null)
+            ? rawPlatformDev.copyWith(localSwitch: localDev)
+            : rawPlatformDev;
+        final device = platformDev?.toSwitchDevice() ?? localDev;
         if (device == null) {
           return Scaffold(
             appBar: AppBar(title: Text(s.deviceSettingsTitle)),
@@ -248,9 +257,16 @@ class DeviceSettingsScreen extends StatelessWidget {
         return Scaffold(
           backgroundColor: p.pageBg,
           appBar: AppBar(title: Text(s.deviceSettingsTitle)),
-          body: ListView(
-            padding: const EdgeInsets.all(AppTokens.spaceLg),
-            children: <Widget>[
+          body: SafeArea(
+            top: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(
+                AppTokens.spaceLg,
+                AppTokens.spaceLg,
+                AppTokens.spaceLg,
+                AppTokens.space2xl,
+              ),
+              children: <Widget>[
               _SectionHeader(
                 label: s.isEs ? 'IDENTIDAD Y CONEXIÓN' : 'IDENTITY & CONNECTION',
               ),
@@ -258,6 +274,7 @@ class DeviceSettingsScreen extends StatelessWidget {
               _SettingsGroupCard(
                 children: <Widget>[
                   ListTile(
+                    key: const Key('device_detail_edit_btn'),
                     leading: _SettingsIconBadge(
                       child: Image.asset(
                         AppAssets.icRename,
@@ -376,11 +393,10 @@ class DeviceSettingsScreen extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     subtitle: Text(
-                      formatStartupModeDescription(
-                        device.startupMode,
-                        isEs: s.isEs,
-                      ),
-                      maxLines: 1,
+                      s.isEs
+                          ? 'Al restablecerse la energía eléctrica'
+                          : 'Behavior when AC power is restored',
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     trailing: Row(
@@ -611,6 +627,7 @@ class DeviceSettingsScreen extends StatelessWidget {
               const SizedBox(height: AppTokens.spaceXl),
 
               OutlinedButton.icon(
+                key: const Key('device_detail_unbind_btn'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: p.statusDanger,
                   side: BorderSide(color: p.statusDanger.withValues(alpha: 0.7)),
@@ -629,6 +646,7 @@ class DeviceSettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: AppTokens.spaceLg),
             ],
+            ),
           ),
         );
       },
@@ -663,11 +681,20 @@ class PowerOnStateScreen extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge(listenables),
       builder: (context, _) {
-        final platformDev = platformFleetController?.findById(
+        final rawPlatformDev = platformFleetController?.findById(
           platformDeviceId ?? deviceId,
         );
-        final device =
-            platformDev?.toSwitchDevice() ?? fleetController?.findById(deviceId);
+        final localDev = fleetController?.findById(
+          rawPlatformDev?.chipId.isNotEmpty == true
+              ? rawPlatformDev!.chipId
+              : deviceId,
+        );
+        final platformDev = (rawPlatformDev != null &&
+                localDev != null &&
+                rawPlatformDev.localSwitch == null)
+            ? rawPlatformDev.copyWith(localSwitch: localDev)
+            : rawPlatformDev;
+        final device = platformDev?.toSwitchDevice() ?? localDev;
         if (device == null) {
           return Scaffold(appBar: AppBar(title: Text(s.powerOnStateTitle)));
         }

@@ -160,7 +160,7 @@ class SwitchDeviceCard extends StatelessWidget {
                     const SizedBox(width: AppTokens.spaceSm),
                     Semantics(
                       button: true,
-                      toggled: device.relayOn,
+                      toggled: device.anyChannelOn,
                       label: device.name,
                       child: InkWell(
                         borderRadius:
@@ -183,7 +183,7 @@ class SwitchDeviceCard extends StatelessWidget {
                               : Opacity(
                                   opacity: device.hostIp.isNotEmpty ? 1.0 : 0.45,
                                   child: Image.asset(
-                                    device.relayOn
+                                    device.anyChannelOn
                                         ? AppAssets.switchBtnOn
                                         : AppAssets.switchBtnOff,
                                     fit: BoxFit.contain,

@@ -110,6 +110,8 @@ final class SwitchDevice {
     this.selfApiKey = '00000000-0000-0000-0000-000000000000',
     this.encryptedLan = false,
     this.relayOn = false,
+    this.channelCount = 1,
+    this.channelStates = const <int, bool>{},
     this.startupMode = StartupMode.off,
     this.pulse = PulseConfig.disabledDefault,
     this.sledOnline = true,
@@ -133,6 +135,8 @@ final class SwitchDevice {
   final String selfApiKey;
   final bool encryptedLan;
   final bool relayOn;
+  final int channelCount;
+  final Map<int, bool> channelStates;
   final StartupMode startupMode;
   final PulseConfig pulse;
   final bool sledOnline;
@@ -144,6 +148,45 @@ final class SwitchDevice {
   final bool onlineLan;
 
   bool get hasDeviceKey => deviceKey.trim().isNotEmpty;
+
+  bool isChannelOn(int channel) {
+    final direct = channelStates[channel];
+    if (direct != null) return direct;
+    if (channel <= 1) return relayOn;
+    return false;
+  }
+
+  bool get anyChannelOn {
+    final total = channelCount < 1 ? 1 : channelCount;
+    for (var ch = 1; ch <= total; ch++) {
+      if (isChannelOn(ch)) return true;
+    }
+    return false;
+  }
+
+  bool get allChannelsOff => !anyChannelOn;
+
+  SwitchDevice withChannelState(int channel, bool isOn) {
+    final nextMap = Map<int, bool>.of(channelStates);
+    nextMap[channel] = isOn;
+    final nextTotal = channel > channelCount ? channel : channelCount;
+    return copyWith(
+      relayOn: channel == 1 ? isOn : relayOn,
+      channelCount: nextTotal,
+      channelStates: nextMap,
+    );
+  }
+
+  SwitchDevice withAllChannelsState(bool isOn) {
+    final total = channelCount < 1 ? 1 : channelCount;
+    final nextMap = <int, bool>{
+      for (var ch = 1; ch <= total; ch++) ch: isOn,
+    };
+    return copyWith(
+      relayOn: isOn,
+      channelStates: nextMap,
+    );
+  }
 
   SwitchDevice copyWith({
     String? name,
@@ -157,6 +200,8 @@ final class SwitchDevice {
     String? selfApiKey,
     bool? encryptedLan,
     bool? relayOn,
+    int? channelCount,
+    Map<int, bool>? channelStates,
     StartupMode? startupMode,
     PulseConfig? pulse,
     bool? sledOnline,
@@ -180,6 +225,8 @@ final class SwitchDevice {
       selfApiKey: selfApiKey ?? this.selfApiKey,
       encryptedLan: encryptedLan ?? this.encryptedLan,
       relayOn: relayOn ?? this.relayOn,
+      channelCount: channelCount ?? this.channelCount,
+      channelStates: channelStates ?? this.channelStates,
       startupMode: startupMode ?? this.startupMode,
       pulse: pulse ?? this.pulse,
       sledOnline: sledOnline ?? this.sledOnline,

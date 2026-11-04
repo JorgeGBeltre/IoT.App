@@ -14,8 +14,13 @@ abstract interface class ILanSwitchRepository {
   /// full relay, startup, pulse, LED, RSSI, and CSE7766 power telemetry.
   Future<Result<SwitchDevice>> fetchSwitchInfo(SwitchDevice device);
 
-  /// Actuates relay (`POST /zeroconf/switch`).
-  Future<Result<SwitchDevice>> setRelayState(SwitchDevice device, {required bool turnOn});
+  /// Actuates single or multi-outlet relay (`POST /zeroconf/switch` or `/zeroconf/switches`).
+  Future<Result<SwitchDevice>> setRelayState(
+    SwitchDevice device, {
+    required bool turnOn,
+    int? channel,
+    bool allChannels = false,
+  });
 
   /// Updates power-on behavior (`POST /zeroconf/startup`: `off | on | stay`).
   Future<Result<SwitchDevice>> setStartupMode(SwitchDevice device, StartupMode mode);

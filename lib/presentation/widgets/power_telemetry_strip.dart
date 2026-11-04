@@ -53,6 +53,12 @@ class PowerTelemetryStrip extends StatelessWidget {
                     color: p.brandPrimary,
                   ),
                 ),
+                const Spacer(),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: p.textSecondary,
+                ),
               ],
             ),
             const SizedBox(height: AppTokens.spaceMd),

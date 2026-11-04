@@ -27,8 +27,15 @@ final class ControlLanSwitchUseCase {
   Future<Result<SwitchDevice>> toggleRelay(
     SwitchDevice device, {
     required bool turnOn,
+    int? channel,
+    bool allChannels = false,
   }) async {
-    final res = await _lanRepository.setRelayState(device, turnOn: turnOn);
+    final res = await _lanRepository.setRelayState(
+      device,
+      turnOn: turnOn,
+      channel: channel,
+      allChannels: allChannels,
+    );
     if (res case Ok(:final value)) {
       await _vaultRepository.upsertSwitch(value);
     }

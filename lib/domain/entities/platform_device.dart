@@ -317,39 +317,111 @@ final class PlatformDevice {
         const <String>['tank_level_pct', 'level_pct', 'glp_level', 'level'],
       );
 
-  /// Resolves 1..4 switch channels from `latestMetrics` or `model`.
+  /// Resolves `1..16` switch actuators from explicit `channel_count`/`devices_count`,
+  /// local LAN discovery, indexed telemetry keys, or model/name descriptors.
   int get channelCount {
-    var maxCh = 0;
-    for (var i = 1; i <= 4; i++) {
-      if (latestMetrics.containsKey('switch_$i') ||
-          latestMetrics.containsKey('relay_$i') ||
-          latestMetrics.containsKey('ch$i')) {
-        maxCh = i;
+    var maxCh = localSwitch?.channelCount ?? 1;
+
+    for (final countKey in const <String>[
+      'channel_count',
+      'devices_count',
+      'channels',
+    ]) {
+      final raw = latestMetrics[countKey];
+      if (raw is num && raw >= 1 && raw <= 16) {
+        final c = raw.round();
+        if (c > maxCh) maxCh = c;
+      } else if (raw != null) {
+        final parsed = int.tryParse(raw.toString().trim());
+        if (parsed != null && parsed >= 1 && parsed <= 16 && parsed > maxCh) {
+          maxCh = parsed;
+        }
       }
     }
-    if (maxCh > 0) return maxCh;
-    final m = model.toLowerCase();
-    if (m.contains('4ch') || m.contains('4-ch')) return 4;
-    if (m.contains('3ch') || m.contains('3-ch')) return 3;
-    if (m.contains('2ch') || m.contains('2-ch') || m.contains('dual')) return 2;
-    return 1;
+
+    final cleanChip = chipId.trim();
+    for (var i = 1; i <= 16; i++) {
+      final padded = i.toString().padLeft(2, '0');
+      if (latestMetrics.containsKey('switch_$i') ||
+          latestMetrics.containsKey('relay_state_$i') ||
+          latestMetrics.containsKey('relay_${i}_state_binary') ||
+          latestMetrics.containsKey('device_switch${i}_state_binary') ||
+          (cleanChip.isNotEmpty &&
+              latestMetrics.containsKey('$cleanChip-${padded}_state_binary')) ||
+          latestMetrics.containsKey('relay_$i') ||
+          latestMetrics.containsKey('channel_$i') ||
+          latestMetrics.containsKey('ch$i')) {
+        if (i > maxCh) maxCh = i;
+      }
+    }
+
+    final descriptor = '${model.toLowerCase()} ${name.toLowerCase()}';
+    final gangMatch = RegExp(
+      r'\b([1-9]|1[0-6])\s*(?:-?\s*(?:ch|canales|gang|relays|switches))\b',
+    ).firstMatch(descriptor);
+    if (gangMatch != null) {
+      final n = int.tryParse(gangMatch.group(1) ?? '');
+      if (n != null && n >= 1 && n <= 16 && n > maxCh) {
+        maxCh = n;
+      }
+    } else if (descriptor.contains('quad') && maxCh < 4) {
+      maxCh = 4;
+    } else if (descriptor.contains('triple') && maxCh < 3) {
+      maxCh = 3;
+    } else if ((descriptor.contains('dual') || descriptor.contains('doble')) &&
+        maxCh < 2) {
+      maxCh = 2;
+    }
+
+    return maxCh < 1 ? 1 : maxCh;
   }
 
   bool isChannelOn(int channelIndex) {
-    if (channelCount <= 1 && channelIndex <= 1) {
-      if (localSwitch != null) return localSwitch!.relayOn;
-      final single = latestMetrics['switch'] ??
-          latestMetrics['relay'] ??
-          latestMetrics['switch_1'] ??
-          latestMetrics['relay_1'] ??
-          latestMetrics['power_on'];
-      return _truthyMetric(single);
+    final idx = channelIndex < 1 ? 1 : channelIndex;
+    final cleanChip = chipId.trim();
+    final padded = idx.toString().padLeft(2, '0');
+
+    final indexedMetric = latestMetrics['switch_$idx'] ??
+        latestMetrics['relay_state_$idx'] ??
+        latestMetrics['relay_${idx}_state_binary'] ??
+        latestMetrics['device_switch${idx}_state_binary'] ??
+        (cleanChip.isNotEmpty
+            ? latestMetrics['$cleanChip-${padded}_state_binary']
+            : null) ??
+        latestMetrics['relay_$idx'] ??
+        latestMetrics['channel_$idx'] ??
+        latestMetrics['ch$idx'];
+
+    if (indexedMetric != null) {
+      return _truthyMetric(indexedMetric);
     }
-    final indexed = latestMetrics['switch_$channelIndex'] ??
-        latestMetrics['relay_$channelIndex'] ??
-        latestMetrics['ch$channelIndex'];
-    return _truthyMetric(indexed);
+
+    if (idx == 1) {
+      final singleMetric = latestMetrics['switch'] ??
+          latestMetrics['relay_state'] ??
+          latestMetrics['relay'] ??
+          latestMetrics['power_on'];
+      if (singleMetric != null) {
+        return _truthyMetric(singleMetric);
+      }
+    }
+
+    if (localSwitch != null) {
+      return localSwitch!.isChannelOn(idx);
+    }
+
+    return false;
   }
+
+  bool get anyChannelOn {
+    final total = channelCount;
+    for (var ch = 1; ch <= total; ch++) {
+      if (isChannelOn(ch)) return true;
+    }
+    return false;
+  }
+
+  bool get allChannelsOff => !anyChannelOn;
 
   double? metricDouble(List<String> candidateKeys) {
     for (final k in candidateKeys) {
@@ -421,6 +493,13 @@ final class PlatformDevice {
         metrics[entry.key.toString()] = entry.value;
       }
     }
+    final dtoChannels = json['channelCount'];
+    if (dtoChannels is num &&
+        dtoChannels >= 1 &&
+        dtoChannels <= 16 &&
+        !metrics.containsKey('channel_count')) {
+      metrics['channel_count'] = dtoChannels.round();
+    }
 
     DevicePosition? pos;
     final rawPos = json['latestPosition'];
@@ -470,7 +549,10 @@ final class PlatformDevice {
       operationalStatus: sw.onlineLan ? 'Online' : 'Offline',
       capabilities: const <String>['Switch', 'Telemetry'],
       latestMetrics: <String, Object?>{
-        'switch': sw.relayOn,
+        'channel_count': sw.channelCount,
+        'switch': sw.isChannelOn(1),
+        for (var ch = 1; ch <= sw.channelCount; ch++)
+          'switch_$ch': sw.isChannelOn(ch),
         if (sw.telemetry?.voltageV != null)
           'voltage_v': sw.telemetry!.voltageV,
         if (sw.telemetry?.currentA != null)
@@ -489,12 +571,18 @@ final class PlatformDevice {
   SwitchDevice toSwitchDevice() {
     final local = localSwitch;
     final resolvedChip = chipId.trim().isNotEmpty ? chipId.trim() : id;
+    final totalCh = channelCount;
+    final chStates = <int, bool>{
+      for (var ch = 1; ch <= totalCh; ch++) ch: isChannelOn(ch),
+    };
     if (local != null) {
       return local.copyWith(
         name: name.trim().isNotEmpty ? name : local.name,
         room: room.trim().isNotEmpty ? room : local.room,
         model: model.trim().isNotEmpty ? model : local.model,
         relayOn: isChannelOn(1),
+        channelCount: totalCh,
+        channelStates: chStates,
         telemetry: powerTelemetry ?? local.telemetry,
       );
     }
@@ -507,6 +595,8 @@ final class PlatformDevice {
       firmwareVersion:
           firmwareVersion.isNotEmpty ? firmwareVersion : '1.0.0',
       relayOn: isChannelOn(1),
+      channelCount: totalCh,
+      channelStates: chStates,
       startupMode: startupMode,
       pulse: pulseConfig,
       sledOnline: sledOnline,

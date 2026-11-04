@@ -184,16 +184,27 @@ final class SwitchFleetController extends ChangeNotifier {
       final mergedRoom =
           cloud.room.trim().isNotEmpty ? cloud.room : existing.room;
       final mergedRelay = existing.onlineLan ? existing.relayOn : cloud.relayOn;
+      final mergedChannels = cloud.channelCount > existing.channelCount
+          ? cloud.channelCount
+          : existing.channelCount;
+      final mergedChannelStates =
+          existing.onlineLan && existing.channelStates.isNotEmpty
+              ? existing.channelStates
+              : <int, bool>{...existing.channelStates, ...cloud.channelStates};
       final mergedTelemetry = existing.telemetry ?? cloud.telemetry;
 
       if (existing.name != mergedName ||
           existing.room != mergedRoom ||
           existing.relayOn != mergedRelay ||
+          existing.channelCount != mergedChannels ||
+          existing.channelStates.length != mergedChannelStates.length ||
           (existing.telemetry == null && mergedTelemetry != null)) {
         next[idx] = existing.copyWith(
           name: mergedName,
           room: mergedRoom,
           relayOn: mergedRelay,
+          channelCount: mergedChannels,
+          channelStates: mergedChannelStates,
           telemetry: mergedTelemetry,
         );
         changed = true;
@@ -273,15 +284,23 @@ final class SwitchFleetController extends ChangeNotifier {
     return log;
   }
 
-  Future<Result<SwitchDevice>> toggleRelay(SwitchDevice device) async {
-    final nextState = !device.relayOn;
+  Future<Result<SwitchDevice>> toggleRelay(
+    SwitchDevice device, {
+    int channel = 1,
+  }) async {
+    final nextState = !device.isChannelOn(channel);
     final res = await _runDeviceMutation(
       device.deviceId,
-      () => _controlUseCase.toggleRelay(device, turnOn: nextState),
+      () => _controlUseCase.toggleRelay(
+        device,
+        turnOn: nextState,
+        channel: channel,
+      ),
     );
     res.fold(
       onOk: (d) => recordActivity(
-        title: '${d.name} -> ${d.relayOn ? "ENCENDIDO" : "APAGADO"}',
+        title:
+            '${d.name} -> ${d.isChannelOn(channel) ? "ENCENDIDO" : "APAGADO"}',
         subtitle: d.room.isNotEmpty ? d.room : 'Control directo',
         category: ActivityCategory.relay,
       ),
@@ -293,6 +312,20 @@ final class SwitchFleetController extends ChangeNotifier {
       ),
     );
     return res;
+  }
+
+  Future<Result<SwitchDevice>> setAllChannels(
+    SwitchDevice device, {
+    required bool turnOn,
+  }) async {
+    return _runDeviceMutation(
+      device.deviceId,
+      () => _controlUseCase.toggleRelay(
+        device,
+        turnOn: turnOn,
+        allChannels: true,
+      ),
+    );
   }
 
   Future<Result<SwitchDevice>> refreshDevice(SwitchDevice device) async {

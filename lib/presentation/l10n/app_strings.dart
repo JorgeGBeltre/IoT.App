@@ -181,17 +181,15 @@ final class AppStrings {
   String get todayEnergyLabel => isEs ? 'Consumo hoy' : 'Today';
   String get scheduleAction => isEs ? 'Programación' : 'Schedule';
   String get timerAction => isEs ? 'Temporizador' : 'Timer';
-  String get loopTimerAction =>
-      isEs ? 'Ciclo repetitivo' : 'Loop timer';
-  String get inchingAction => isEs ? 'Auto-apagado' : 'Auto-off';
-  String get powerOnStateTitle => isEs
-      ? 'Estado tras corte eléctrico'
-      : 'Power-on State';
+  String get loopTimerAction => isEs ? 'Ciclo' : 'Loop';
+  String get powerStatsAction => isEs ? 'Consumo' : 'Energy';
+  String get inchingAction => isEs ? 'Auto-apagado' : 'Inching';
+  String get powerOnStateTitle =>
+      isEs ? 'Estado de encendido' : 'Power-on State';
   String get networkIndicatorTitle =>
-      isEs ? 'Luz indicadora de estado' : 'Status Indicator Light';
-  String get inchingTitle => isEs
-      ? 'Apagado automático por pulso'
-      : 'Auto-off Pulse Settings';
+      isEs ? 'Indicador de red' : 'Network Indicator';
+  String get inchingTitle =>
+      isEs ? 'Auto-apagado' : 'Inching Settings';
   String get inchingRangeHint => isEs
       ? 'Duración configurable desde medio segundo hasta 10 horas'
       : 'Configurable duration from 0.5 seconds up to 10 hours';

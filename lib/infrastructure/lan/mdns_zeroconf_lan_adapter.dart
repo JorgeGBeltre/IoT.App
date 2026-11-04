@@ -290,6 +290,7 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
             hostIp: c.ipAddress ?? '',
             port: c.port ?? 8081,
             model: c.model ?? 'Relay-Wifi',
+            channelCount: c.inspection?.channelCount ?? 1,
             firmwareVersion: c.firmwareVersion ?? '0.0.8',
             deviceKey: knownKeysByDeviceId[c.id] ?? '',
             onlineLan: true,
@@ -331,20 +332,50 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
   Future<Result<SwitchDevice>> setRelayState(
     SwitchDevice device, {
     required bool turnOn,
+    int? channel,
+    bool allChannels = false,
   }) async {
+    final targetState = turnOn ? 'on' : 'off';
+    final effectiveChannels = device.channelCount < 1 ? 1 : device.channelCount;
+    final useMultiEndpoint =
+        allChannels || effectiveChannels > 1 || (channel != null && channel > 1);
+
+    final Map<String, dynamic> payload;
+    if (allChannels && effectiveChannels > 1) {
+      payload = <String, dynamic>{
+        'switches': List<Map<String, dynamic>>.generate(
+          effectiveChannels,
+          (idx) => <String, dynamic>{'outlet': idx, 'switch': targetState},
+        ),
+      };
+    } else if (useMultiEndpoint) {
+      final targetCh = (channel ?? 1).clamp(1, 16);
+      payload = <String, dynamic>{
+        'switches': <Map<String, dynamic>>[
+          <String, dynamic>{'outlet': targetCh - 1, 'switch': targetState},
+        ],
+      };
+    } else {
+      payload = <String, dynamic>{'switch': targetState};
+    }
+
     final res = await _postZeroconf(
       device: device,
-      endpoint: '/zeroconf/switch',
-      innerPayload: <String, dynamic>{'switch': turnOn ? 'on' : 'off'},
+      endpoint: useMultiEndpoint ? '/zeroconf/switches' : '/zeroconf/switch',
+      innerPayload: payload,
     );
     return res.fold(
-      onOk: (_) => Ok(
-        device.copyWith(
-          relayOn: turnOn,
-          sequence: device.sequence + 1,
-          onlineLan: true,
-        ),
-      ),
+      onOk: (_) {
+        final nextDev = allChannels
+            ? device.withAllChannelsState(turnOn)
+            : device.withChannelState(channel ?? 1, turnOn);
+        return Ok(
+          nextDev.copyWith(
+            sequence: device.sequence + 1,
+            onlineLan: true,
+          ),
+        );
+      },
       onErr: Err.new,
     );
   }
@@ -595,13 +626,40 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     Map<String, dynamic> data,
   ) {
     var relayOn = current.relayOn;
-    if (data['switch'] is String) {
-      relayOn = (data['switch'] as String).toLowerCase() == 'on';
-    } else if (data['switches'] is List && (data['switches'] as List).isNotEmpty) {
-      final first = (data['switches'] as List).first;
-      if (first is Map && first['switch'] != null) {
-        relayOn = first['switch'].toString().toLowerCase() == 'on';
+    var channelCount = current.channelCount;
+    final channelStates = Map<int, bool>.of(current.channelStates);
+
+    final rawCount =
+        data['channel_count'] ?? data['devices_count'] ?? data['channels'];
+    if (rawCount != null) {
+      final parsedCount = int.tryParse(rawCount.toString());
+      if (parsedCount != null && parsedCount >= 1 && parsedCount <= 16) {
+        channelCount = parsedCount > channelCount ? parsedCount : channelCount;
       }
+    }
+
+    if (data['switches'] is List && (data['switches'] as List).isNotEmpty) {
+      final swList = data['switches'] as List;
+      var idx = 0;
+      for (final entry in swList) {
+        idx++;
+        if (entry is Map) {
+          final rawOutlet = entry['outlet'];
+          final rawCh = entry['channel'];
+          final ch = rawOutlet is num
+              ? (rawOutlet.toInt() + 1)
+              : (rawCh is num ? rawCh.toInt() : idx);
+          if (ch >= 1 && ch <= 16 && entry['switch'] != null) {
+            final isOn = entry['switch'].toString().toLowerCase() == 'on';
+            channelStates[ch] = isOn;
+            if (ch == 1) relayOn = isOn;
+            if (ch > channelCount) channelCount = ch;
+          }
+        }
+      }
+    } else if (data['switch'] is String) {
+      relayOn = (data['switch'] as String).toLowerCase() == 'on';
+      channelStates[1] = relayOn;
     }
 
     final startup = data['startup'] != null
@@ -634,6 +692,8 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
 
     return current.copyWith(
       relayOn: relayOn,
+      channelCount: channelCount,
+      channelStates: channelStates,
       startupMode: startup,
       pulse: PulseConfig(enabled: pulseEnabled, widthMs: pulseWidth),
       sledOnline: sledOnline,

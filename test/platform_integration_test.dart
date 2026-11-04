@@ -35,6 +35,7 @@ import 'package:iot_app/presentation/l10n/app_strings.dart';
 import 'package:iot_app/presentation/l10n/presentation_labels.dart';
 import 'package:iot_app/presentation/screens/fleet_map_screen.dart';
 import 'package:iot_app/presentation/screens/platform_device_detail_screen.dart';
+import 'package:iot_app/presentation/screens/switch_detail_screen.dart';
 import 'package:iot_app/presentation/screens/unified_onboarding_screen.dart';
 import 'package:iot_app/presentation/theme/app_theme.dart';
 import 'package:flutter/material.dart';
@@ -167,8 +168,14 @@ final class _EmptyLanRepo implements ILanSwitchRepository {
   Future<Result<SwitchDevice>> setRelayState(
     SwitchDevice device, {
     required bool turnOn,
+    int? channel,
+    bool allChannels = false,
   }) async =>
-      Ok(device.copyWith(relayOn: turnOn));
+      Ok(
+        allChannels
+            ? device.withAllChannelsState(turnOn)
+            : device.withChannelState(channel ?? 1, turnOn),
+      );
 
   @override
   Future<Result<SwitchDevice>> setStartupMode(
@@ -540,8 +547,7 @@ void main() {
           if (path.endsWith('/devices/$_switchId') &&
               request.method == 'PATCH') {
             final body = jsonDecode(request.body) as Map<String, dynamic>;
-            currentSwitchName =
-                (body['name'] ?? currentSwitchName).toString();
+            currentSwitchName = (body['name'] ?? currentSwitchName).toString();
             final updated = (_buildSampleDevicesPayload(
               switchName: currentSwitchName,
               switchOn: switchOn,
@@ -678,23 +684,30 @@ void main() {
         await tester.pumpAndSettle();
         expect(dispatchedCommands, isNotEmpty);
 
-        // 4. Open Switch Detail -> Directly renders official full-featured SwitchDetailScreen
-        //    (4-action dock + power-on state + settings, zero intermediate wrapper!)
+        // 4. Open Switch Detail -> Directly renders focused SwitchDetailScreen
+        //    (clean control panel + timer dock; settings live inside '...' Ajustes del dispositivo)
         await tester.tap(find.text('Interruptor Cocina'));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('switch_detail_channel_1_btn')), findsOneWidget);
-        expect(find.byKey(const Key('switch_detail_channel_2_btn')), findsOneWidget);
+        expect(find.byKey(const Key('switch_detail_channel_1_btn')),
+            findsOneWidget);
+        expect(find.byKey(const Key('switch_detail_channel_2_btn')),
+            findsOneWidget);
         expect(find.text('Programación'), findsOneWidget);
         expect(find.text('Temporizador'), findsOneWidget);
-        expect(find.text('Ciclo repetitivo'), findsOneWidget);
+        expect(find.text('Ciclo'), findsOneWidget);
+        expect(
+            find.textContaining('Horarios, temporizadores y ajustes avanzados'),
+            findsNothing);
+        expect(find.text('FUNCIONES Y AJUSTES'), findsNothing);
+        expect(find.text('Estado de encendido'), findsNothing);
+
+        // Open Ajustes del dispositivo ('...') and verify behavior settings & rename
+        await tester.tap(find.byKey(const Key('switch_detail_settings_btn')));
+        await tester.pumpAndSettle();
+        expect(find.text('Ajustes del dispositivo'), findsOneWidget);
+        expect(find.text('Estado de encendido'), findsOneWidget);
         expect(find.text('Auto-apagado'), findsOneWidget);
-        expect(find.textContaining('Horarios, temporizadores y ajustes avanzados'), findsNothing);
-        await tester.scrollUntilVisible(
-          find.text('Estado tras corte eléctrico'),
-          140,
-          scrollable: find.byType(Scrollable).last,
-        );
-        expect(find.text('Estado tras corte eléctrico'), findsOneWidget);
+        expect(find.text('Indicador de red'), findsOneWidget);
 
         await tester.tap(find.byKey(const Key('device_detail_edit_btn')));
         await tester.pumpAndSettle();
@@ -708,7 +721,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Interruptor Principal'), findsWidgets);
 
-        Navigator.of(tester.element(find.byType(PlatformDeviceDetailScreen))).pop();
+        // Pop DeviceSettingsScreen and SwitchDetailScreen back to Home
+        Navigator.of(tester.element(find.byType(Scaffold).last)).pop();
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(find.byType(PlatformDeviceDetailScreen)))
+            .pop();
         await tester.pumpAndSettle();
 
         // 5. Navigate to Mapa tab -> Verify clustering at default zoom (12.5 < 14) & zero "Mapbox" text
@@ -727,19 +744,19 @@ void main() {
         // Push live SignalR position update via `\x1e`-framed JSON Hub Protocol
         signalR.handleRawFrameForTesting(
           '${jsonEncode(<String, dynamic>{
-            "type": 1,
-            "target": "DevicePositionUpdated",
-            "arguments": <dynamic>[
-              <String, dynamic>{
-                "deviceId": _trackerId,
-                "latitude": 18.4910,
-                "longitude": -69.9250,
-                "speed": 72.5,
-                "course": 180.0,
-                "timestamp": DateTime.now().toUtc().toIso8601String(),
-              },
-            ],
-          })}\x1e',
+                "type": 1,
+                "target": "DevicePositionUpdated",
+                "arguments": <dynamic>[
+                  <String, dynamic>{
+                    "deviceId": _trackerId,
+                    "latitude": 18.4910,
+                    "longitude": -69.9250,
+                    "speed": 72.5,
+                    "course": 180.0,
+                    "timestamp": DateTime.now().toUtc().toIso8601String(),
+                  },
+                ],
+              })}\x1e',
         );
         await tester.pumpAndSettle();
 
@@ -968,7 +985,8 @@ void main() {
         final storage = InMemorySessionStorage();
         final apiClient = IotApiClient(
           sessionStorage: storage,
-          httpClient: MockClient((_) async => http.Response('{"items":[]}', 200)),
+          httpClient:
+              MockClient((_) async => http.Response('{"items":[]}', 200)),
         );
         final fleet = PlatformFleetController(
           apiClient: apiClient,
@@ -1038,6 +1056,182 @@ void main() {
           ),
           'broker.example.com',
         );
+      },
+    );
+
+    testWidgets(
+      'SwitchDetailScreen transitions between #1A1A1A OFF stage and #FFFFFF ON stage and controls multi-actuator switches',
+      (tester) async {
+        final sentCommands = <Map<String, dynamic>>[];
+        final storage = InMemorySessionStorage(
+          initialSession: UserSession(
+            token: 'jwt-test',
+            refreshToken: 'refresh-test',
+            expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
+            userId: 'u-1',
+            username: 'admin',
+            email: 'admin@iot.local',
+            fullName: 'Admin',
+            tenantId: 't-1',
+            role: 'Admin',
+          ),
+        );
+
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: MockClient((req) async {
+            if (req.url.path.endsWith('/api/v1/devices') &&
+                req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'items': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': 'sw-1ch',
+                      'serialNumber': 'CHIP1CH',
+                      'name': 'led1',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Online',
+                      'capabilities': <String>['Switch'],
+                      'latestMetrics': <String, dynamic>{
+                        'switch_1': 0.0,
+                        'channel_count': 1.0,
+                      },
+                    },
+                    <String, dynamic>{
+                      'id': 'sw-3ch',
+                      'serialNumber': 'CHIP3CH',
+                      'name': 'Panel Triple',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Online',
+                      'capabilities': <String>['Switch'],
+                      'channelCount': 3,
+                      'latestMetrics': <String, dynamic>{
+                        'CHIP3CH-01_state_binary': 0.0,
+                        'CHIP3CH-02_state_binary': 0.0,
+                        'CHIP3CH-03_state_binary': 0.0,
+                        'devices_count': 3.0,
+                      },
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (req.url.path.contains('/commands') && req.method == 'POST') {
+              sentCommands.add(jsonDecode(req.body) as Map<String, dynamic>);
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'id': 'cmd-${sentCommands.length}',
+                  'status': 'Dispatched',
+                }),
+                202,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: FleetSignalRService(),
+        );
+        await fleet.refreshDevices();
+
+        // 1. Single-channel switch starts OFF -> dark #1A1A1A stage + "Apagado"
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            SwitchDetailScreen(
+              deviceId: 'sw-1ch',
+              platformDeviceId: 'sw-1ch',
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Apagado'), findsOneWidget);
+        expect(find.byKey(const Key('switch_detail_all_on_btn')), findsNothing);
+        final offContainers = tester
+            .widgetList<AnimatedContainer>(find.byType(AnimatedContainer))
+            .toList();
+        expect(
+          offContainers.any(
+            (c) =>
+                (c.decoration as BoxDecoration?)?.color ==
+                const Color(0xFF1A1A1A),
+          ),
+          isTrue,
+        );
+
+        // Tap channel 1 -> turns ON -> illuminated #FFFFFF stage + "Encendido"
+        await tester.tap(find.byKey(const Key('switch_detail_channel_1_btn')));
+        await tester.pumpAndSettle();
+        expect(find.text('Encendido'), findsOneWidget);
+        final onContainers = tester
+            .widgetList<AnimatedContainer>(find.byType(AnimatedContainer))
+            .toList();
+        expect(
+          onContainers.any(
+            (c) =>
+                (c.decoration as BoxDecoration?)?.color ==
+                const Color(0xFFFFFFFF),
+          ),
+          isTrue,
+        );
+
+        // 2. Multi-actuator 3-channel switch auto-detects 3 channels + All ON / All OFF
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            SwitchDetailScreen(
+              deviceId: 'sw-3ch',
+              platformDeviceId: 'sw-3ch',
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('switch_detail_channel_1_btn')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('switch_detail_channel_2_btn')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('switch_detail_channel_3_btn')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('switch_detail_all_on_btn')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('switch_detail_all_off_btn')),
+          findsOneWidget,
+        );
+
+        // Tap channel 3 individually -> sends channel 3 command
+        await tester.tap(find.byKey(const Key('switch_detail_channel_3_btn')));
+        await tester.pumpAndSettle();
+        expect(sentCommands.last['commandName'], 'set_channel');
+        final decodedCh3Payload = jsonDecode(
+          sentCommands.last['payloadJson'] as String,
+        ) as Map<String, dynamic>;
+        expect(decodedCh3Payload['channel'], 3);
+
+        // Tap All ON -> sends SET_POWER_ALL (on) and marks all 3 channels Encendido
+        await tester.tap(find.byKey(const Key('switch_detail_all_on_btn')));
+        await tester.pumpAndSettle();
+        expect(sentCommands.last['commandName'], 'SET_POWER_ALL');
+        expect(find.text('Encendido'), findsNWidgets(3));
+
+        // Tap All OFF -> sends SET_POWER_ALL (off) and marks all 3 channels Apagado
+        await tester.tap(find.byKey(const Key('switch_detail_all_off_btn')));
+        await tester.pumpAndSettle();
+        expect(sentCommands.last['commandName'], 'SET_POWER_ALL');
+        expect(find.text('Apagado'), findsNWidgets(3));
       },
     );
   });
