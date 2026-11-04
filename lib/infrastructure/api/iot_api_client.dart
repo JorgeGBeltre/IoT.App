@@ -33,6 +33,7 @@ final class SecureSessionStorageAdapter implements ISessionStorage {
   static const String _sessionKey = 'iot_platform_user_session_v1';
   static const String _introKey = 'iot_platform_intro_seen_v1';
   static const String _apiUrlKey = 'iot_platform_api_base_url_v1';
+  static const String _compiledApiUrlKey = 'iot_platform_compiled_api_url_v1';
 
   final FlutterSecureStorage _storage;
 
@@ -83,6 +84,18 @@ final class SecureSessionStorageAdapter implements ISessionStorage {
   @override
   Future<String?> readApiBaseUrlOverride() async {
     try {
+      const compiledDefault = String.fromEnvironment('IOT_API_BASE_URL');
+      if (compiledDefault.isNotEmpty) {
+        final prevCompiled = await _storage.read(key: _compiledApiUrlKey);
+        if (prevCompiled != compiledDefault) {
+          await _storage.write(
+            key: _compiledApiUrlKey,
+            value: compiledDefault,
+          );
+          await _storage.delete(key: _apiUrlKey);
+          return null;
+        }
+      }
       final v = await _storage.read(key: _apiUrlKey);
       return (v != null && v.trim().isNotEmpty) ? v.trim() : null;
     } catch (_) {

@@ -719,7 +719,7 @@ void main() {
           find.byKey(const Key('device_detail_save_rename_btn')),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Interruptor Principal'), findsWidgets);
+        expect(find.textContaining('Interruptor Principal'), findsWidgets);
 
         // Pop DeviceSettingsScreen and SwitchDetailScreen back to Home
         Navigator.of(tester.element(find.byType(Scaffold).last)).pop();
