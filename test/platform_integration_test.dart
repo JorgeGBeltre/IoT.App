@@ -25,6 +25,8 @@ import 'package:iot_app/domain/repositories/i_lan_switch_repository.dart';
 import 'package:iot_app/domain/repositories/i_smartconfig_repository.dart';
 import 'package:iot_app/domain/repositories/i_softap_provisioning_repository.dart';
 import 'package:iot_app/infrastructure/api/iot_api_client.dart';
+import 'package:iot_app/infrastructure/ble/ble_gatt_provisioning_adapter.dart';
+import 'package:iot_app/domain/entities/platform_device.dart';
 import 'package:iot_app/infrastructure/onboarding/qr_nfc_matter_parser_adapter.dart';
 import 'package:iot_app/infrastructure/provisioning/provisioning_manager.dart';
 import 'package:iot_app/infrastructure/realtime/fleet_signalr_service.dart';
@@ -979,6 +981,50 @@ void main() {
             'Aún no hay dispositivos con ubicación reportada',
           ),
           findsOneWidget,
+        );
+      },
+    );
+
+    test(
+      'BLE Schema A Relay advertisement & PlatformDevice classify as Smart Switch instead of GPS Tracker',
+      () {
+        final inferred = BleGattProvisioningAdapter.inferModelFromAdvertisement(
+          'RELAY-B81B05BBBC2C',
+          const <String>{BleGattProvisioningAdapter.schemaAServiceUuid},
+        );
+        expect(inferred, 'Relay-Wifi');
+
+        const relayDevice = PlatformDevice(
+          id: 'dev-relay-1',
+          chipId: 'B81B05BBBC2C',
+          name: 'sala1',
+          model: 'Relay-Wifi',
+          capabilities: <String>['Switch'],
+        );
+        expect(relayDevice.isSwitch, isTrue);
+        expect(relayDevice.isGps, isFalse);
+        expect(relayDevice.primaryCategory, PlatformDeviceCategory.smartSwitch);
+
+        expect(
+          ProvisionedDeviceBundle.resolveEffectiveBrokerHost(
+            'localhost',
+            '192.168.100.149',
+          ),
+          '192.168.100.149',
+        );
+        expect(
+          ProvisionedDeviceBundle.resolveEffectiveBrokerHost(
+            '192.168.2.178',
+            '192.168.100.149',
+          ),
+          '192.168.100.149',
+        );
+        expect(
+          ProvisionedDeviceBundle.resolveEffectiveBrokerHost(
+            'broker.example.com',
+            '192.168.100.149',
+          ),
+          'broker.example.com',
         );
       },
     );

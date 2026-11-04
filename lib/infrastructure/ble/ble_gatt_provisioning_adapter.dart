@@ -12,23 +12,33 @@ import '../../domain/repositories/i_ble_provisioning_repository.dart';
 import '../../presentation/l10n/presentation_labels.dart';
 
 final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
-  /// Standardized BLE Schema A (`GPS_*` & `Medidor_de_GLP_*` ESP32/ESP8266 firmwares)
+  /// Standardized BLE Schema A (`Relay_Wifi_Esp32`, `GPS-ESP32`, `GLP_Presure`)
   static const String schemaAServiceUuid =
       '12345678-1234-1234-1234-123456789abc';
   static const String schemaASsidCharUuid =
-      'aaaaaaaa-bbbb-cccc-dddd-000000000001';
+      'aaaaaaaa-bbbb-cccc-dddd-000000000012';
   static const String schemaAPassCharUuid =
-      'aaaaaaaa-bbbb-cccc-dddd-000000000002';
+      'aaaaaaaa-bbbb-cccc-dddd-000000000013';
   static const String schemaAServerCharUuid =
-      'aaaaaaaa-bbbb-cccc-dddd-000000000003';
-  static const String schemaAPortCharUuid =
       'aaaaaaaa-bbbb-cccc-dddd-000000000004';
-  static const String schemaAAccountCharUuid =
+  static const String schemaAPortCharUuid =
       'aaaaaaaa-bbbb-cccc-dddd-000000000005';
+  static const String schemaAAccountCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000006';
+  static const String schemaAMqttPassCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000007';
+  static const String schemaADeviceIdCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000008';
   static const String schemaABulkJsonCharUuid =
       'aaaaaaaa-bbbb-cccc-dddd-000000000014';
+  static const String schemaADeviceKeyCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000015';
+  static const String schemaABindTokenCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000016';
+  static const String schemaASaveCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000099';
 
-  /// Standardized BLE Schema B (Smart Switch ESP32/ESP8266 firmwares)
+  /// Standardized BLE Schema B (`Fligo`, `Toour`, Smart Switch NimBLE firmwares)
   static const String schemaBServiceUuid =
       '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
   static const String schemaBCharRxUuid =
@@ -65,9 +75,14 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
     'DEVICE-',
     'SWITCH-',
     'VESIS-',
+    'PLUG-',
+    'MINIR-',
     'GPS-',
+    'GLP-CONFIG-',
     'GLP-',
     'SENSOR-',
+    'FLIGO-',
+    'TOOUR-',
   ];
 
   final Map<String, BluetoothDevice> _deviceHandles =
@@ -131,7 +146,7 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
             rssi: r.rssi,
             serviceUuid: serviceUuids.isNotEmpty ? serviceUuids.first : null,
             macOrBssid: remoteId,
-            model: _inferModelFromAdv(advName, serviceUuids),
+            model: inferModelFromAdvertisement(advName, serviceUuids),
           );
         }
       });
@@ -176,11 +191,14 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
 
     try {
       await handle.connect(timeout: const Duration(seconds: 10));
+      var negotiatedMtu = 23;
       try {
-        await handle.requestMtu(256);
+        negotiatedMtu = await handle.requestMtu(512);
       } catch (_) {
         // Negotiated automatically on iOS.
       }
+      final maxWriteChunk =
+          (negotiatedMtu > 26) ? (negotiatedMtu - 3).clamp(180, 490) : 180;
 
       final services = await handle.discoverServices();
       BluetoothCharacteristic? bulkWriteChar;
@@ -231,32 +249,71 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
       var resolvedDeviceId = candidate.id;
       String? resolvedModel = candidate.model;
       String? resolvedFw = candidate.firmwareVersion;
+      String? resolvedMac = candidate.macOrBssid;
 
-      if (txChar != null && txChar.properties.read) {
-        final rawTx = await txChar.read();
-        if (rawTx.isNotEmpty) {
-          final parsed =
-              _tryParseJsonMap(utf8.decode(rawTx, allowMalformed: true));
-          if (parsed != null) {
-            resolvedDeviceId =
-                (parsed['device_id'] ?? parsed['chip_id'] ?? resolvedDeviceId)
-                    .toString();
-            resolvedModel = parsed['model']?.toString() ?? resolvedModel;
-            resolvedFw = parsed['version']?.toString() ?? resolvedFw;
+      final identityReadChar = (isSchemaA &&
+              bulkWriteChar != null &&
+              bulkWriteChar.properties.read)
+          ? bulkWriteChar
+          : ((txChar != null && txChar.properties.read) ? txChar : null);
+
+      if (identityReadChar != null) {
+        try {
+          final rawIdentity = await identityReadChar.read();
+          if (rawIdentity.isNotEmpty) {
+            final parsed =
+                _tryParseJsonMap(utf8.decode(rawIdentity, allowMalformed: true));
+            if (parsed != null) {
+              final idVal = (parsed['device_id'] ??
+                      parsed['chip_id'] ??
+                      parsed['deviceid'] ??
+                      '')
+                  .toString()
+                  .trim();
+              if (idVal.isNotEmpty) {
+                resolvedDeviceId = idVal;
+              }
+              final typeVal =
+                  (parsed['device_type'] ?? parsed['model'] ?? parsed['device'])
+                      ?.toString()
+                      .trim();
+              if (typeVal != null && typeVal.isNotEmpty) {
+                resolvedModel = typeVal;
+              }
+              final verVal = parsed['version']?.toString().trim();
+              if (verVal != null && verVal.isNotEmpty) {
+                resolvedFw = verVal;
+              }
+              final macVal = parsed['mac']?.toString().trim();
+              if (macVal != null && macVal.isNotEmpty) {
+                resolvedMac = macVal;
+              }
+            }
           }
+        } catch (_) {
+          // Optional read before write.
         }
       }
 
+      final notifyChar = txChar ??
+          ((bulkWriteChar != null && bulkWriteChar.properties.notify)
+              ? bulkWriteChar
+              : null);
+
       Completer<String>? txAckCompleter;
       StreamSubscription<List<int>>? notifySub;
-      if (txChar != null && txChar.properties.notify) {
+      if (notifyChar != null && notifyChar.properties.notify) {
         txAckCompleter = Completer<String>();
-        await txChar.setNotifyValue(true);
-        notifySub = txChar.onValueReceived.listen((bytes) {
-          if (bytes.isNotEmpty && !txAckCompleter!.isCompleted) {
-            txAckCompleter.complete(utf8.decode(bytes, allowMalformed: true));
-          }
-        });
+        try {
+          await notifyChar.setNotifyValue(true);
+          notifySub = notifyChar.onValueReceived.listen((bytes) {
+            if (bytes.isNotEmpty && !txAckCompleter!.isCompleted) {
+              txAckCompleter.complete(utf8.decode(bytes, allowMalformed: true));
+            }
+          });
+        } catch (_) {
+          txAckCompleter = null;
+        }
       }
 
       if (isSchemaA && bulkWriteChar != null) {
@@ -273,36 +330,87 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
               'device_id': resolvedDeviceId,
               'devicekey': credentials.deviceKey,
             });
-        await _writeChunked(bulkWriteChar, utf8.encode(jsonStr));
+        await _writeChunked(
+          bulkWriteChar,
+          utf8.encode(jsonStr),
+          chunkSize: maxWriteChunk,
+        );
       } else if (isSchemaA && schemaAChars.isNotEmpty) {
-        await _writeOptionalChar(schemaAChars[schemaASsidCharUuid], credentials.ssid);
-        await _writeOptionalChar(schemaAChars[schemaAPassCharUuid], credentials.password);
+        await _writeOptionalChar(
+          schemaAChars[schemaASsidCharUuid],
+          credentials.ssid,
+          chunkSize: maxWriteChunk,
+        );
+        await _writeOptionalChar(
+          schemaAChars[schemaAPassCharUuid],
+          credentials.password,
+          chunkSize: maxWriteChunk,
+        );
         await _writeOptionalChar(
           schemaAChars[schemaAServerCharUuid],
           credentials.mqttHost ?? credentials.serverName,
+          chunkSize: maxWriteChunk,
         );
         await _writeOptionalChar(
           schemaAChars[schemaAPortCharUuid],
           '${credentials.mqttPort ?? credentials.serverPort}',
+          chunkSize: maxWriteChunk,
         );
         await _writeOptionalChar(
           schemaAChars[schemaAAccountCharUuid],
           credentials.selfApiKey,
+          chunkSize: maxWriteChunk,
+        );
+        await _writeOptionalChar(
+          schemaAChars[schemaAMqttPassCharUuid],
+          credentials.selfApiKey,
+          chunkSize: maxWriteChunk,
+        );
+        await _writeOptionalChar(
+          schemaAChars[schemaADeviceIdCharUuid],
+          resolvedDeviceId,
+          chunkSize: maxWriteChunk,
+        );
+        await _writeOptionalChar(
+          schemaAChars[schemaADeviceKeyCharUuid],
+          credentials.deviceKey,
+          chunkSize: maxWriteChunk,
+        );
+        await _writeOptionalChar(
+          schemaAChars[schemaASaveCharUuid],
+          '1',
+          chunkSize: maxWriteChunk,
         );
       } else if (bulkWriteChar != null) {
         final jsonStr =
             prebuiltSchemaBJson ?? jsonEncode(credentials.toBleOrSoftApJson());
-        await _writeChunked(bulkWriteChar, utf8.encode(jsonStr));
+        await _writeChunked(
+          bulkWriteChar,
+          utf8.encode(jsonStr),
+          chunkSize: maxWriteChunk,
+        );
       }
 
+      var ackText = '';
       if (txAckCompleter != null) {
-        await txAckCompleter.future.timeout(
-          const Duration(seconds: 3),
+        ackText = await txAckCompleter.future.timeout(
+          const Duration(milliseconds: 2500),
           onTimeout: () => '',
         );
       }
       await notifySub?.cancel();
       await handle.disconnect();
+
+      final lowerAck = ackText.trim().toLowerCase();
+      if (lowerAck.startsWith('error:') ||
+          lowerAck.contains('"error"') ||
+          lowerAck.contains('invalid_json')) {
+        return Err(
+          TransportFailure(
+            'El dispositivo rechazó los datos de red ($ackText). Verifica el Wi-Fi e inténtalo nuevamente.',
+          ),
+        );
+      }
 
       return Ok(
         DiscoveredCandidate(
@@ -314,8 +422,8 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
           transport: CandidateTransport.bleGatt,
           rssi: candidate.rssi,
           model: resolvedModel ?? 'Smart Switch',
-          firmwareVersion: resolvedFw ?? '3.7.1',
-          macOrBssid: candidate.macOrBssid,
+          firmwareVersion: resolvedFw ?? '0.0.8',
+          macOrBssid: resolvedMac,
         ),
       );
     } catch (e) {
@@ -328,25 +436,31 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
 
   static Future<void> _writeOptionalChar(
     BluetoothCharacteristic? ch,
-    String text,
-  ) async {
+    String text, {
+    int chunkSize = 180,
+  }) async {
     if (ch == null || text.isEmpty) return;
-    await _writeChunked(ch, utf8.encode(text));
+    await _writeChunked(ch, utf8.encode(text), chunkSize: chunkSize);
   }
 
   static Future<void> _writeChunked(
     BluetoothCharacteristic ch,
-    List<int> bytes,
-  ) async {
+    List<int> bytes, {
+    int chunkSize = 180,
+  }) async {
     final withoutResp = !ch.properties.write && ch.properties.writeWithoutResponse;
-    const chunkSize = 180;
-    for (var offset = 0; offset < bytes.length; offset += chunkSize) {
-      final end =
-          (offset + chunkSize < bytes.length) ? offset + chunkSize : bytes.length;
+    final effectiveChunk = chunkSize < 20 ? 180 : chunkSize;
+    for (var offset = 0; offset < bytes.length; offset += effectiveChunk) {
+      final end = (offset + effectiveChunk < bytes.length)
+          ? offset + effectiveChunk
+          : bytes.length;
       await ch.write(
         bytes.sublist(offset, end),
         withoutResponse: withoutResp,
       );
+      if (end < bytes.length) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
     }
   }
 
@@ -367,14 +481,30 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
     return null;
   }
 
-  static String _inferModelFromAdv(String advName, Set<String> serviceUuids) {
-    final upper = advName.toUpperCase();
-    if (upper.startsWith('GPS-')) return 'GPS Tracker';
-    if (upper.startsWith('GLP-') || upper.startsWith('SENSOR-')) {
+  static String inferModelFromAdvertisement(
+    String advName,
+    Set<String> serviceUuids,
+  ) {
+    final upper = advName.trim().toUpperCase();
+    if (upper.startsWith('RELAY-') ||
+        upper.startsWith('SWITCH-') ||
+        upper.startsWith('VESIS-') ||
+        upper.startsWith('PLUG-') ||
+        upper.startsWith('MINIR')) {
+      return 'Relay-Wifi';
+    }
+    if (upper.startsWith('GPS-') ||
+        upper.startsWith('GV50') ||
+        upper.startsWith('TRACK-')) {
+      return 'GPS Tracker';
+    }
+    if (upper.startsWith('GLP-') ||
+        upper.startsWith('SENSOR-') ||
+        upper.startsWith('TANK-')) {
       return 'GLP Sensor';
     }
-    if (serviceUuids.contains(schemaAServiceUuid)) {
-      return 'Telemetry / GPS Module';
+    if (upper.startsWith('FLIGO-') || upper.startsWith('TOOUR-')) {
+      return 'Transit Validator';
     }
     return 'Smart Switch';
   }

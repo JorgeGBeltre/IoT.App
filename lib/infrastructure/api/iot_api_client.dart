@@ -202,6 +202,105 @@ final class ProvisionedDeviceBundle {
     };
   }
 
+  /// Ensures `brokerHost` and pre-built JSON bundles point to a LAN-reachable host
+  /// when the backend returned `localhost` or a stale private IPv4 from another `/24` subnet.
+  ProvisionedDeviceBundle resolveEffectiveHostForApi(String clientApiHost) {
+    final effective = resolveEffectiveBrokerHost(brokerHost, clientApiHost);
+    if (effective == brokerHost) return this;
+    return ProvisionedDeviceBundle(
+      created: created,
+      deviceId: deviceId,
+      chipId: chipId,
+      brokerHost: effective,
+      brokerPort: brokerPort,
+      apiKey: apiKey,
+      deviceKey: deviceKey,
+      bindToken: bindToken,
+      bleSchemaAJson: _rewriteHostInJson(bleSchemaAJson, brokerHost, effective),
+      bleSchemaBJson: _rewriteHostInJson(bleSchemaBJson, brokerHost, effective),
+      softApPayloadJson:
+          _rewriteHostInJson(softApPayloadJson, brokerHost, effective),
+      lanConfigPlainJson:
+          _rewriteHostInJson(lanConfigPlainJson, brokerHost, effective),
+    );
+  }
+
+  static String resolveEffectiveBrokerHost(
+    String configuredHost,
+    String clientApiHost,
+  ) {
+    final cfg = configuredHost.trim();
+    final req = clientApiHost.trim();
+    bool isLoopbackOrEmulator(String h) =>
+        h.isEmpty ||
+        h == 'localhost' ||
+        h == '127.0.0.1' ||
+        h == '::1' ||
+        h == '0.0.0.0' ||
+        h == '10.0.2.2' ||
+        h == 'auto';
+
+    if (isLoopbackOrEmulator(req)) {
+      return cfg.isEmpty ? '127.0.0.1' : cfg;
+    }
+    if (isLoopbackOrEmulator(cfg)) {
+      return req;
+    }
+
+    final cfgIp = _parsePrivateIpv4(cfg);
+    final reqIp = _parsePrivateIpv4(req);
+    if (cfgIp != null &&
+        reqIp != null &&
+        (cfgIp[0] != reqIp[0] || cfgIp[1] != reqIp[1] || cfgIp[2] != reqIp[2])) {
+      return req;
+    }
+    return cfg;
+  }
+
+  static List<int>? _parsePrivateIpv4(String host) {
+    final parts = host.split('.');
+    if (parts.length != 4) return null;
+    final b = <int>[];
+    for (final p in parts) {
+      final n = int.tryParse(p);
+      if (n == null || n < 0 || n > 255) return null;
+      b.add(n);
+    }
+    final isRfc1918 = b[0] == 10 ||
+        (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+        (b[0] == 192 && b[1] == 168);
+    return isRfc1918 ? b : null;
+  }
+
+  static String? _rewriteHostInJson(
+    String? rawJson,
+    String oldHost,
+    String newHost,
+  ) {
+    if (rawJson == null || rawJson.isEmpty || oldHost == newHost) {
+      return rawJson;
+    }
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return rawJson;
+      final map = decoded.map((k, v) => MapEntry(k.toString(), v));
+      for (final k in const <String>[
+        'server',
+        'mqtt_broker',
+        'mqtt_server',
+        'mqttHost',
+        'broker',
+      ]) {
+        if (map[k] == oldHost) {
+          map[k] = newHost;
+        }
+      }
+      return jsonEncode(map);
+    } catch (_) {
+      return rawJson;
+    }
+  }
+
   factory ProvisionedDeviceBundle.fromJson(Map<String, dynamic> json) {
     final creds = (json['credentials'] is Map)
         ? (json['credentials'] as Map).map((k, v) => MapEntry(k.toString(), v))
@@ -259,6 +358,7 @@ final class IotApiClient {
   Completer<Result<UserSession>>? _refreshInFlight;
 
   String get baseUrl => _baseUrl;
+  String get apiHost => Uri.tryParse(_baseUrl)?.host ?? '';
   UserSession? get activeSession => _activeSession;
 
   /// Resolves the SignalR hub base origin (`http://host:port`) from [baseUrl].
@@ -712,6 +812,7 @@ final class IotApiClient {
     String? name,
     String? model,
     String? manufacturer,
+    List<String>? capabilities,
     String? pairingMode,
     String? wifiSsid,
     String? wifiPassword,
@@ -726,6 +827,8 @@ final class IotApiClient {
         if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
         if (manufacturer != null && manufacturer.trim().isNotEmpty)
           'manufacturer': manufacturer.trim(),
+        if (capabilities != null && capabilities.isNotEmpty)
+          'capabilities': capabilities,
         if (pairingMode != null && pairingMode.trim().isNotEmpty)
           'pairingMode': pairingMode.trim(),
         if (wifiSsid != null && wifiSsid.isNotEmpty) 'wifiSsid': wifiSsid,

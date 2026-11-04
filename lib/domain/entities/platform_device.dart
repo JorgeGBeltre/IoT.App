@@ -155,23 +155,40 @@ final class PlatformDevice {
   bool get isGps {
     final caps = capabilities.map((c) => c.toLowerCase()).toSet();
     final modelLower = model.toLowerCase();
-    return caps.contains('gps') ||
+    final explicitGpsCap = caps.contains('gps') ||
         caps.contains('location') ||
         caps.contains('tracking') ||
-        caps.contains('2') ||
-        hasCoordinates ||
-        modelLower.contains('gps') ||
+        caps.contains('1');
+    if (explicitGpsCap || hasCoordinates) {
+      return true;
+    }
+    final explicitSwitchOnly = (caps.contains('switch') ||
+            caps.contains('2') ||
+            modelLower.contains('relay-wifi') ||
+            modelLower.contains('smart switch') ||
+            modelLower.contains('interruptor')) &&
+        !modelLower.contains('gps-relay');
+    if (explicitSwitchOnly) {
+      return false;
+    }
+    return modelLower.contains('gps') ||
+        modelLower.contains('gv50') ||
         modelLower.contains('gt06') ||
         modelLower.contains('tk103') ||
-        modelLower.contains('teltonika');
+        modelLower.contains('teltonika') ||
+        modelLower.contains('tracker') ||
+        modelLower.contains('rastreador');
   }
 
   bool get isSensor {
     final caps = capabilities.map((c) => c.toLowerCase()).toSet();
     final modelLower = model.toLowerCase();
     return caps.contains('glp') ||
+        caps.contains('leveltelemetry') ||
+        caps.contains('pressure') ||
         caps.contains('sensor') ||
-        caps.contains('telemetry') ||
+        caps.contains('3') ||
+        caps.contains('4') ||
         latestMetrics.containsKey('tank_level_pct') ||
         latestMetrics.containsKey('level_pct') ||
         latestMetrics.containsKey('gas_ppm') ||
@@ -190,7 +207,7 @@ final class PlatformDevice {
         caps.contains('relay') ||
         caps.contains('actuator') ||
         caps.contains('command') ||
-        caps.contains('3')) {
+        caps.contains('2')) {
       return true;
     }
     if (latestMetrics.keys.any(
@@ -204,6 +221,7 @@ final class PlatformDevice {
     }
     return modelLower.contains('switch') ||
         modelLower.contains('relay') ||
+        modelLower.contains('vesis') ||
         modelLower.contains('plug') ||
         modelLower.contains('interruptor') ||
         (!isGps && !isSensor);

@@ -382,8 +382,8 @@ final class ProvisioningManager extends ChangeNotifier {
   ProvisioningManager({
     required IotApiClient apiClient,
     required List<IProvisioningStrategy> strategies,
-    this.onlinePollAttempts = 3,
-    this.onlinePollInterval = const Duration(milliseconds: 800),
+    this.onlinePollAttempts = 8,
+    this.onlinePollInterval = const Duration(milliseconds: 1200),
   })  : _apiClient = apiClient,
         _strategiesByMethod = <ProvisioningMethodId, IProvisioningStrategy>{
           for (final s in strategies) s.methodId: s,
@@ -543,17 +543,23 @@ final class ProvisioningManager extends ChangeNotifier {
         chipId: initialChipId,
         claimSecret: request.claimCode!.trim(),
         name: request.customDeviceName,
+        model: resolvedCandidate?.model,
       );
       if (claimRes case Err(:final failure)) {
         return _failWith(failure);
       }
-      cloudBundle = claimRes.valueOrNull;
+      cloudBundle =
+          claimRes.valueOrNull?.resolveEffectiveHostForApi(_apiClient.apiHost);
     } else if (initialChipId.isNotEmpty) {
       final provRes = await _apiClient.provisionDevice(
         chipId: initialChipId,
         macAddress: resolvedCandidate?.macOrBssid,
         name: request.customDeviceName ?? resolvedCandidate?.displayName,
         model: resolvedCandidate?.model,
+        capabilities: _inferCapabilities(
+          resolvedCandidate?.model,
+          initialChipId,
+        ),
         pairingMode: _apiPairingModeName(request.method),
         wifiSsid: request.wifiSsid,
         wifiPassword: request.wifiPassword,
@@ -561,7 +567,8 @@ final class ProvisioningManager extends ChangeNotifier {
       if (provRes case Err(:final failure)) {
         return _failWith(failure);
       }
-      cloudBundle = provRes.valueOrNull;
+      cloudBundle =
+          provRes.valueOrNull?.resolveEffectiveHostForApi(_apiClient.apiHost);
     }
 
     if (_cancelled) return const Err(ValidationFailure('Cancelado.'));
@@ -620,6 +627,10 @@ final class ProvisioningManager extends ChangeNotifier {
         macAddress: transferredCandidate.macOrBssid,
         name: request.customDeviceName ?? transferredCandidate.displayName,
         model: transferredCandidate.model,
+        capabilities: _inferCapabilities(
+          transferredCandidate.model,
+          transferredCandidate.id,
+        ),
         pairingMode: _apiPairingModeName(request.method),
         wifiSsid: request.wifiSsid,
         wifiPassword: request.wifiPassword,
@@ -627,7 +638,8 @@ final class ProvisioningManager extends ChangeNotifier {
       if (provRes case Err(:final failure)) {
         return _failWith(failure);
       }
-      cloudBundle = provRes.valueOrNull!;
+      cloudBundle =
+          provRes.valueOrNull!.resolveEffectiveHostForApi(_apiClient.apiHost);
     }
 
     PlatformDevice? verifiedDevice;
@@ -648,13 +660,19 @@ final class ProvisioningManager extends ChangeNotifier {
       }
     }
 
+    final modelChangedDuringHandshake = transferredCandidate.model != null &&
+        transferredCandidate.model!.trim().isNotEmpty &&
+        transferredCandidate.model != resolvedCandidate?.model;
+
     if ((request.customDeviceName != null &&
             request.customDeviceName!.trim().isNotEmpty) ||
-        (request.roomName != null && request.roomName!.trim().isNotEmpty)) {
+        (request.roomName != null && request.roomName!.trim().isNotEmpty) ||
+        modelChangedDuringHandshake) {
       final updRes = await _apiClient.updateDevice(
         deviceId: cloudBundle.deviceId,
         name: request.customDeviceName,
         room: request.roomName,
+        model: modelChangedDuringHandshake ? transferredCandidate.model : null,
       );
       if (updRes case Ok(:final value)) {
         verifiedDevice = value;
@@ -718,4 +736,44 @@ final class ProvisioningManager extends ChangeNotifier {
         ProvisioningMethodId.localNetworkSync => 'lan',
         ProvisioningMethodId.manualClaimCode => 'claim',
       };
+
+  static List<String>? _inferCapabilities(String? model, String chipId) {
+    final m = (model ?? '').trim().toLowerCase();
+    final c = chipId.trim().toUpperCase();
+    if (m.contains('gps-relay') || (m.contains('gps') && m.contains('relay'))) {
+      return const <String>['Gps', 'Switch'];
+    }
+    if (m.contains('relay') ||
+        m.contains('switch') ||
+        m.contains('interruptor') ||
+        m.contains('vesis') ||
+        m.contains('plug') ||
+        c.startsWith('RELAY-') ||
+        c.startsWith('SWITCH-') ||
+        c.startsWith('VESIS-')) {
+      return const <String>['Switch'];
+    }
+    if (m.contains('glp') ||
+        m.contains('pressure') ||
+        m.contains('level') ||
+        m.contains('tank') ||
+        c.startsWith('GLP-')) {
+      return const <String>['LevelTelemetry', 'Pressure'];
+    }
+    if (m.contains('validator') ||
+        m.contains('fligo') ||
+        m.contains('toour') ||
+        c.startsWith('FLIGO-') ||
+        c.startsWith('TOOUR-')) {
+      return const <String>['NfcTicket', 'QrReader'];
+    }
+    if (m.contains('gps') ||
+        m.contains('gv50') ||
+        m.contains('tracker') ||
+        m.contains('rastreador') ||
+        c.startsWith('GPS-')) {
+      return const <String>['Gps'];
+    }
+    return null;
+  }
 }

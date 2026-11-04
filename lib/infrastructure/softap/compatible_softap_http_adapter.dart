@@ -95,7 +95,11 @@ final class CompatibleSoftApHttpAdapter implements ISoftApProvisioningRepository
             .toString();
         if (deviceId.isEmpty) continue;
 
-        final rawModel = (map['model'] ?? map['type'] ?? 'Smart Switch').toString();
+        final rawModel = (map['device_type'] ??
+                map['model'] ??
+                map['type'] ??
+                'Smart Switch')
+            .toString();
         return Ok(
           DiscoveredCandidate(
             id: deviceId,
@@ -136,10 +140,16 @@ final class CompatibleSoftApHttpAdapter implements ISoftApProvisioningRepository
         (ip: ep.ip, postPath: ep.postPath),
     ];
 
+    final resolvedBroker = credentials.mqttHost ?? credentials.serverName;
+    final resolvedPort = credentials.mqttPort ?? credentials.serverPort;
     final payloadJson = jsonEncode(<String, dynamic>{
       ...credentials.toBleOrSoftApJson(),
       'pass': credentials.password,
-      'server': credentials.mqttHost ?? credentials.serverName,
+      'server': resolvedBroker,
+      'mqtt_broker': resolvedBroker,
+      'mqtt_server': resolvedBroker,
+      'port': resolvedPort,
+      'mqtt_port': resolvedPort,
       'account': credentials.selfApiKey,
       'mqtt_user': credentials.selfApiKey,
       'mqtt_pass': credentials.selfApiKey,
