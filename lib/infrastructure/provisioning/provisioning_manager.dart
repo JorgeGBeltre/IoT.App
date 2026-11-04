@@ -387,8 +387,10 @@ final class LocalNetworkProvisioningStrategy implements IProvisioningStrategy {
           configPayload: <String, dynamic>{
             'mqtt_broker': serverHost,
             'server': serverHost,
-            'mqtt_port': transportBundle['mqttPort'] ?? transportBundle['port'] ?? 1883,
-            'port': transportBundle['mqttPort'] ?? transportBundle['port'] ?? 1883,
+            'mqtt_port':
+                transportBundle['mqttPort'] ?? transportBundle['port'] ?? 1883,
+            'port':
+                transportBundle['mqttPort'] ?? transportBundle['port'] ?? 1883,
             'apikey': transportBundle['apikey'] ?? '',
             'account': transportBundle['apikey'] ?? '',
             'devicekey': transportBundle['devicekey'] ?? '',
@@ -448,7 +450,8 @@ final class ManualClaimProvisioningStrategy implements IProvisioningStrategy {
     );
     onStageChanged(OnboardingVisualStage.deviceFound, candidate: candidate);
     onStageChanged(OnboardingVisualStage.connecting, candidate: candidate);
-    onStageChanged(OnboardingVisualStage.sendingCredentials, candidate: candidate);
+    onStageChanged(OnboardingVisualStage.sendingCredentials,
+        candidate: candidate);
     return Ok(candidate);
   }
 
@@ -650,7 +653,8 @@ final class ProvisioningManager extends ChangeNotifier {
         if (!_sessionInFlight) {
           _lastFailure = const WifiDisabledFailure(
             'El Wi-Fi está desactivado en tu teléfono.',
-            recoveryHint: 'Activa el Wi-Fi para detectar las redes disponibles.',
+            recoveryHint:
+                'Activa el Wi-Fi para detectar las redes disponibles.',
           );
           _setMachineState(ProvisioningMachineState.wifiDisabled);
           _logger.error(
@@ -911,10 +915,10 @@ final class ProvisioningManager extends ChangeNotifier {
               ap.ssid,
               const <String>{},
             ),
-            inspection: const DeviceStateInspection(
+            inspection: DeviceStateInspection(
               status: DeviceConfigurationStatus.provisioningMode,
               inProvisioningMode: true,
-              compatibleMethods: <ProvisioningMethodId>[
+              compatibleMethods: const <ProvisioningMethodId>[
                 ProvisioningMethodId.wifiHotspot,
                 ProvisioningMethodId.bleQuickPair,
               ],
@@ -971,11 +975,12 @@ final class ProvisioningManager extends ChangeNotifier {
     // or when device reports stored credentials (so we retrieve `configured_ssid` & `last_wifi_error`)
     if (primary.transport == CandidateTransport.bleGatt &&
         bleStrategy is BleProvisioningStrategy) {
-      final Object repo = bleStrategy.bleRepository;
-      if (repo is IBleConfigurationInspector &&
-          (inspection == null ||
-              inspection.status != DeviceConfigurationStatus.unconfigured)) {
-        final inspectRes = await repo.inspectCandidateConfiguration(primary);
+      final repo = bleStrategy.bleRepository;
+      if (repo case final IBleConfigurationInspector inspector
+          when inspection == null ||
+              inspection.status != DeviceConfigurationStatus.unconfigured) {
+        final inspectRes =
+            await inspector.inspectCandidateConfiguration(primary);
         if (inspectRes case Ok(:final value)) {
           inspection = value;
           primary = primary.copyWith(inspection: value);
@@ -1186,7 +1191,8 @@ final class ProvisioningManager extends ChangeNotifier {
         return _failWith(
           const WifiDisabledFailure(
             'El Wi-Fi está desactivado en tu teléfono.',
-            recoveryHint: 'Activa el Wi-Fi para continuar con la configuración.',
+            recoveryHint:
+                'Activa el Wi-Fi para continuar con la configuración.',
           ),
         );
       }
@@ -1298,8 +1304,7 @@ final class ProvisioningManager extends ChangeNotifier {
         }
       } else if (resolvedCandidate != null) {
         _activeCandidate = resolvedCandidate;
-        _activeInspection =
-            resolvedCandidate.inspection ?? _activeInspection;
+        _activeInspection = resolvedCandidate.inspection ?? _activeInspection;
         _setStage(OnboardingVisualStage.deviceFound);
         _setMachineState(ProvisioningMachineState.deviceIdentified);
       }
@@ -1345,7 +1350,9 @@ final class ProvisioningManager extends ChangeNotifier {
           model: inferredHotspotModel,
         );
         if (claimRes case Err(:final failure)) {
-          return _failWith(_classifyCloudFailure(failure));
+          return _failWith(
+            _classifyCloudFailure(failure, afterLocalTransfer: false),
+          );
         }
         cloudBundle = claimRes.valueOrNull
             ?.resolveEffectiveHostForApi(_apiClient.apiHost);
@@ -1371,7 +1378,9 @@ final class ProvisioningManager extends ChangeNotifier {
                   failure is! AlreadyBoundFailure &&
                   failure is! ValidationFailure;
           if (!deferUntilWifiRestored) {
-            return _failWith(_classifyCloudFailure(failure));
+            return _failWith(
+              _classifyCloudFailure(failure, afterLocalTransfer: false),
+            );
           }
         }
       }
@@ -1524,7 +1533,10 @@ final class ProvisioningManager extends ChangeNotifier {
         wifiPassword: null,
       );
       if (provRes case Err(:final failure)) {
-        final classified = _classifyCloudFailure(failure);
+        final classified = _classifyCloudFailure(
+          failure,
+          afterLocalTransfer: true,
+        );
         if (classified is BackendRegistrationFailure) {
           _pendingCloudRegistration = _PendingCloudRegistration(
             candidate: transferredCandidate,
@@ -1678,8 +1690,14 @@ final class ProvisioningManager extends ChangeNotifier {
     );
   }
 
-  AppFailure _classifyCloudFailure(AppFailure failure) {
-    if (failure is AlreadyBoundFailure) {
+  AppFailure _classifyCloudFailure(
+    AppFailure failure, {
+    required bool afterLocalTransfer,
+  }) {
+    if (failure is AlreadyBoundFailure || failure is ValidationFailure) {
+      return failure;
+    }
+    if (!afterLocalTransfer) {
       return failure;
     }
     return BackendRegistrationFailure(

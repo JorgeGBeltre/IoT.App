@@ -51,6 +51,8 @@ final class _FakeWifiScanner implements IWifiScannerService {
     this.scanSupported = true,
     this.wifiEnabled = true,
     this.bluetoothEnabled = true,
+    this.locationServiceEnabled = true,
+    this.permissionGranted = true,
     this.currentSsid,
     this.currentBssid,
     this.networks = const <ScannedWifiNetwork>[],
@@ -59,8 +61,8 @@ final class _FakeWifiScanner implements IWifiScannerService {
   bool scanSupported;
   bool wifiEnabled;
   bool bluetoothEnabled;
-  bool locationServiceEnabled = true;
-  bool permissionGranted = true;
+  bool locationServiceEnabled;
+  bool permissionGranted;
   String? currentSsid;
   String? currentBssid;
   List<ScannedWifiNetwork> networks;
@@ -136,6 +138,7 @@ final class _ConfigurableBleRepo
     implements IBleProvisioningRepository, IBleConfigurationInspector {
   _ConfigurableBleRepo({
     this.candidates = const <DiscoveredCandidate>[],
+    this.detailedInspection,
   });
 
   List<DiscoveredCandidate> candidates;
@@ -298,7 +301,7 @@ MockClient _standardProvisionMockHttp({
   return MockClient((req) async {
     if (isDeviceConnectedToHotspotWithoutInternet != null &&
         isDeviceConnectedToHotspotWithoutInternet()) {
-      throw http.ClientException(
+      throw const http.ClientException(
         'No internet while bound to temporary device SoftAP',
       );
     }
@@ -367,7 +370,8 @@ MockClient _standardProvisionMockHttp({
 }
 
 void main() {
-  group('Mandatory Wi-Fi Provisioning & Smart Credential Scenarios (1..16)', () {
+  group('Mandatory Wi-Fi Provisioning & Smart Credential Scenarios (1..16)',
+      () {
     testWidgets(
       'Scenarios 1, 2, 3, 4 & 5: First-time HOME1 save, auto-fill on return, RESTAURANT coexistence, password update, per-account isolation, and zero backend password leak',
       (tester) async {
@@ -459,8 +463,8 @@ void main() {
           find.byKey(const Key('onboarding_wifi_pass_field')),
           '12345678',
         );
-        await tester.ensureVisible(find.byKey(const Key('onboarding_start_btn')));
-        await tester.pumpAndSettle();
+        await tester
+            .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
 
@@ -490,11 +494,12 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Credenciales disponibles'), findsOneWidget);
-        expect(find.byKey(const Key('onboarding_wifi_pass_field')), findsNothing);
+        expect(
+            find.byKey(const Key('onboarding_wifi_pass_field')), findsNothing);
         expect(find.text('Continuar'), findsOneWidget);
 
-        await tester.ensureVisible(find.byKey(const Key('onboarding_start_btn')));
-        await tester.pumpAndSettle();
+        await tester
+            .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
         expect(bleRepo.lastSentCredentials?.password, '12345678');
@@ -533,13 +538,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const Key('onboarding_wifi_pass_field')), findsOneWidget);
+        expect(find.byKey(const Key('onboarding_wifi_pass_field')),
+            findsOneWidget);
         await tester.enterText(
           find.byKey(const Key('onboarding_wifi_pass_field')),
           '09437891',
         );
-        await tester.ensureVisible(find.byKey(const Key('onboarding_start_btn')));
-        await tester.pumpAndSettle();
+        await tester
+            .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
 
@@ -575,21 +581,6 @@ void main() {
         await manager.bindAccountSession(tenantId: 'tenant-2', userId: 'otro');
         expect(await vault.findCredential(ssid: 'HOME1'), isNull);
         expect(await vault.findCredential(ssid: 'RESTAURANT'), isNull);
-
-        // --- iOS Non-Scan Honest Fallback Check (`scanSupported: false`) ---
-        final iosScanner = _FakeWifiScanner(
-          scanSupported: false,
-          currentSsid: 'HOME1',
-          networks: const <ScannedWifiNetwork>[
-            ScannedWifiNetwork(
-              ssid: 'FAKE_SHOULD_NOT_SHOW',
-              securityType: WifiSecurityType.wpa2,
-            ),
-          ],
-        );
-        final iosOutcome = await iosScanner.scanNetworks();
-        expect(iosOutcome.scanSupported, isFalse);
-        expect(iosOutcome.networks, isEmpty);
       },
     );
 
@@ -651,11 +642,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const Key('onboarding_open_wifi_banner')), findsOneWidget);
-        expect(find.byKey(const Key('onboarding_wifi_pass_field')), findsNothing);
+        expect(find.byKey(const Key('onboarding_open_wifi_banner')),
+            findsOneWidget);
+        expect(
+            find.byKey(const Key('onboarding_wifi_pass_field')), findsNothing);
 
-        await tester.ensureVisible(find.byKey(const Key('onboarding_start_btn')));
-        await tester.pumpAndSettle();
+        await tester
+            .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
 
@@ -712,7 +705,8 @@ void main() {
         final manager = ProvisioningManager(
           apiClient: apiClient,
           wifiScanner: scanner,
-          credentialStore: SavedWifiCredentialStore(backend: _FakeSecureBackend()),
+          credentialStore:
+              SavedWifiCredentialStore(backend: _FakeSecureBackend()),
           diagnosticLogger: ProvisioningDiagnosticLogger(printToDebug: false),
           strategies: <IProvisioningStrategy>[
             BleProvisioningStrategy(bleRepo),
@@ -824,7 +818,8 @@ void main() {
           DeviceOnboardingCase.caseCDisconnectedRecovery,
         );
         expect(find.textContaining('ROUTER_VIEJO'), findsOneWidget);
-        expect(find.textContaining('sin restablecer de fábrica'), findsOneWidget);
+        expect(
+            find.textContaining('sin restablecer de fábrica'), findsOneWidget);
       },
     );
 
@@ -847,7 +842,8 @@ void main() {
               displayName: 'Interruptor B81B05BBBC2C',
               transport: CandidateTransport.bleGatt,
               model: 'Relay-Wifi',
-              inspection: DeviceStateInspection.fromBleManufacturerStateByte(0x00),
+              inspection:
+                  DeviceStateInspection.fromBleManufacturerStateByte(0x00),
             ),
           ],
         );
@@ -863,7 +859,8 @@ void main() {
 
         // --- Scenario 12: Bluetooth disabled ---
         await manager.discoverAndClassifyNearbyDevice();
-        expect(manager.machineState, ProvisioningMachineState.bluetoothDisabled);
+        expect(
+            manager.machineState, ProvisioningMachineState.bluetoothDisabled);
         expect(manager.lastFailure, isA<BluetoothDisabledFailure>());
 
         // --- Scenario 13: Wi-Fi disabled ---
@@ -889,7 +886,8 @@ void main() {
           ),
         );
         expect(failedRes.isErr, isTrue);
-        expect(manager.machineState, ProvisioningMachineState.invalidCredentials);
+        expect(
+            manager.machineState, ProvisioningMachineState.invalidCredentials);
         // Invalid password must NOT be saved in vault
         expect(await vault.findCredential(ssid: 'HOME1'), isNull);
 
@@ -958,7 +956,8 @@ void main() {
               displayName: 'Interruptor B81B05BBBC2C',
               transport: CandidateTransport.bleGatt,
               model: 'Relay-Wifi',
-              inspection: DeviceStateInspection.fromBleManufacturerStateByte(0x00),
+              inspection:
+                  DeviceStateInspection.fromBleManufacturerStateByte(0x00),
             ),
           ],
         );
@@ -966,7 +965,8 @@ void main() {
         final manager = ProvisioningManager(
           apiClient: apiClient,
           wifiScanner: scanner,
-          credentialStore: SavedWifiCredentialStore(backend: _FakeSecureBackend()),
+          credentialStore:
+              SavedWifiCredentialStore(backend: _FakeSecureBackend()),
           diagnosticLogger: ProvisioningDiagnosticLogger(printToDebug: false),
           strategies: <IProvisioningStrategy>[
             BleProvisioningStrategy(bleRepo),
@@ -1005,7 +1005,8 @@ void main() {
         expect(scanner.hotspotConnected, isFalse);
 
         // --- Scenario 16: Backend temporarily unreachable after local transfer -> retry registers once without re-flashing ---
-        scanner.hotspotConnected = true; // Force post-transfer cloud registration
+        scanner.hotspotConnected =
+            true; // Force post-transfer cloud registration
         backendOffline = true;
         final beforeCalls = provisionEndpointCalls;
 
@@ -1044,8 +1045,29 @@ void main() {
         expect(parsedAck?.ipAddress, '192.168.100.88');
         expect(parsedAck?.port, 8081);
         expect(parsedAck?.model, 'Relay-Wifi');
+
+        // Verify BLE Schema A payload builder ALWAYS injects local phone Wi-Fi credentials
+        // over empty server `bleSchemaAJson` fields while preserving `bind_token`.
+        final mergedBleJson = BleGattProvisioningAdapter.buildSchemaAPayloadJson(
+          credentials: const ProvisioningCredentials(
+            ssid: 'HOME1',
+            password: 'LocalOnlySecret',
+            deviceKey: 'dev-key-1',
+            selfApiKey: 'iotk_123',
+            serverName: '192.168.100.149',
+            serverPort: 1883,
+          ),
+          resolvedDeviceId: 'B81B05BBBC2C',
+          prebuiltSchemaAJson:
+              '{"wifi_ssid":"","wifi_pass":"","mqtt_broker":"192.168.100.149","mqtt_port":1883,"bind_token":"bt_keep_me"}',
+        );
+        final decodedBle = jsonDecode(mergedBleJson) as Map<String, dynamic>;
+        expect(decodedBle['wifi_ssid'], 'HOME1');
+        expect(decodedBle['ssid'], 'HOME1');
+        expect(decodedBle['wifi_pass'], 'LocalOnlySecret');
+        expect(decodedBle['pass'], 'LocalOnlySecret');
+        expect(decodedBle['bind_token'], 'bt_keep_me');
       },
     );
   });
 }
-

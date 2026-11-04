@@ -573,19 +573,11 @@ final class BleGattProvisioningAdapter
       }
 
       if (isSchemaA && bulkWriteChar != null) {
-        final jsonStr = prebuiltSchemaAJson ??
-            jsonEncode(<String, dynamic>{
-              'ssid': credentials.ssid,
-              'pass': credentials.password,
-              'password': credentials.password,
-              'server': credentials.mqttHost ?? credentials.serverName,
-              'port': credentials.mqttPort ?? credentials.serverPort,
-              'account': credentials.selfApiKey,
-              'mqtt_user': credentials.selfApiKey,
-              'mqtt_pass': credentials.selfApiKey,
-              'device_id': resolvedDeviceId,
-              'devicekey': credentials.deviceKey,
-            });
+        final jsonStr = buildSchemaAPayloadJson(
+          credentials: credentials,
+          resolvedDeviceId: resolvedDeviceId,
+          prebuiltSchemaAJson: prebuiltSchemaAJson,
+        );
         await _writeChunked(
           bulkWriteChar,
           utf8.encode(jsonStr),
@@ -639,8 +631,10 @@ final class BleGattProvisioningAdapter
           chunkSize: maxWriteChunk,
         );
       } else if (bulkWriteChar != null) {
-        final jsonStr =
-            prebuiltSchemaBJson ?? jsonEncode(credentials.toBleOrSoftApJson());
+        final jsonStr = buildSchemaBPayloadJson(
+          credentials: credentials,
+          prebuiltSchemaBJson: prebuiltSchemaBJson,
+        );
         await _writeChunked(
           bulkWriteChar,
           utf8.encode(jsonStr),
@@ -650,14 +644,14 @@ final class BleGattProvisioningAdapter
 
       var ackText = '';
       if (finalAckCompleter != null) {
-        // Wait up to 16s when firmware notifies `connecting_wifi` (live STA test),
+        // Wait up to 19.5s when firmware notifies `connecting_wifi` (live 13s STA test),
         // or 4.5s for legacy immediate-ACK firmwares.
         ackText = await finalAckCompleter.future.timeout(
           const Duration(milliseconds: 4500),
           onTimeout: () async {
             if (!receivedIntermediateConnecting) return '';
             return finalAckCompleter!.future.timeout(
-              const Duration(seconds: 12),
+              const Duration(seconds: 15),
               onTimeout: () => '',
             );
           },
@@ -846,6 +840,68 @@ final class BleGattProvisioningAdapter
       return 'Transit Validator';
     }
     return 'Smart Switch';
+  }
+
+  /// Builds Schema A JSON merging non-secret server bundle metadata (`bind_token`,
+  /// `ota_hmac_key`) while strictly enforcing local phone Wi-Fi and broker credentials
+  /// (since `IoT.App` never transmits Wi-Fi passwords to the cloud backend).
+  static String buildSchemaAPayloadJson({
+    required ProvisioningCredentials credentials,
+    required String resolvedDeviceId,
+    String? prebuiltSchemaAJson,
+  }) {
+    final merged = <String, dynamic>{};
+    if (prebuiltSchemaAJson != null && prebuiltSchemaAJson.trim().isNotEmpty) {
+      final parsed = _tryParseJsonMap(prebuiltSchemaAJson);
+      if (parsed != null) {
+        merged.addAll(parsed);
+      }
+    }
+    final effectiveHost = credentials.mqttHost ?? credentials.serverName;
+    final effectivePort = credentials.mqttPort ?? credentials.serverPort;
+    merged['wifi_ssid'] = credentials.ssid;
+    merged['ssid'] = credentials.ssid;
+    merged['wifi_pass'] = credentials.password;
+    merged['pass'] = credentials.password;
+    merged['password'] = credentials.password;
+    merged['mqtt_broker'] = effectiveHost;
+    merged['server'] = effectiveHost;
+    merged['mqtt_port'] = effectivePort;
+    merged['port'] = effectivePort;
+    if (credentials.selfApiKey.isNotEmpty) {
+      merged['account'] = credentials.selfApiKey;
+      merged['mqtt_user'] = credentials.selfApiKey;
+      merged['mqtt_pass'] = credentials.selfApiKey;
+    }
+    if (resolvedDeviceId.isNotEmpty) {
+      merged['device_id'] = resolvedDeviceId;
+    }
+    if (credentials.deviceKey.isNotEmpty) {
+      merged['device_key'] = credentials.deviceKey;
+      merged['devicekey'] = credentials.deviceKey;
+    }
+    return jsonEncode(merged);
+  }
+
+  /// Builds Schema B JSON merging server bundle fields while strictly enforcing
+  /// local phone Wi-Fi credentials.
+  static String buildSchemaBPayloadJson({
+    required ProvisioningCredentials credentials,
+    String? prebuiltSchemaBJson,
+  }) {
+    final merged = <String, dynamic>{};
+    if (prebuiltSchemaBJson != null && prebuiltSchemaBJson.trim().isNotEmpty) {
+      final parsed = _tryParseJsonMap(prebuiltSchemaBJson);
+      if (parsed != null) {
+        merged.addAll(parsed);
+      }
+    }
+    merged.addAll(credentials.toBleOrSoftApJson());
+    merged['ssid'] = credentials.ssid;
+    merged['wifi_ssid'] = credentials.ssid;
+    merged['password'] = credentials.password;
+    merged['pass'] = credentials.password;
+    return jsonEncode(merged);
   }
 
   static Map<String, dynamic>? _tryParseJsonMap(String text) {
