@@ -2,11 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../application/diagnostics/provisioning_diagnostic_logger.dart';
 import '../../core/errors/app_failure.dart';
 import '../../core/result/result.dart';
+import '../../domain/entities/device_configuration_state.dart';
 import '../../domain/entities/discovered_candidate.dart';
 import '../../domain/entities/platform_device.dart';
 import '../../domain/entities/provisioning_credentials.dart';
+import '../../domain/entities/provisioning_machine_state.dart';
+import '../../domain/entities/wifi_network_entities.dart';
 import '../../domain/ports/provisioning_strategy.dart';
 import '../../domain/repositories/i_ble_provisioning_repository.dart';
 import '../../domain/repositories/i_lan_switch_repository.dart';
@@ -15,12 +19,17 @@ import '../../domain/repositories/i_softap_provisioning_repository.dart';
 import '../../presentation/l10n/presentation_labels.dart';
 import '../api/iot_api_client.dart';
 import '../ble/ble_gatt_provisioning_adapter.dart';
+import '../lan/mdns_zeroconf_lan_adapter.dart';
+import '../storage/saved_wifi_credential_store.dart';
+import '../wifi/native_wifi_scanner_adapter.dart';
 
 /// Strategy 1: BLE Proximity Provisioning (Schema A, Schema B, `0xFFF0`, `0xBBB0`).
 final class BleProvisioningStrategy implements IProvisioningStrategy {
   BleProvisioningStrategy(this._bleRepository);
 
   final IBleProvisioningRepository _bleRepository;
+
+  IBleProvisioningRepository get bleRepository => _bleRepository;
 
   @override
   ProvisioningMethodId get methodId => ProvisioningMethodId.bleQuickPair;
@@ -53,7 +62,11 @@ final class BleProvisioningStrategy implements IProvisioningStrategy {
       final list = scanRes.valueOrNull ?? const <DiscoveredCandidate>[];
       if (list.isEmpty) {
         return const Err(
-          TimeoutFailure('No se detectaron dispositivos cercanos por Bluetooth.'),
+          TimeoutFailure(
+            'No se detectaron dispositivos cercanos.',
+            recoveryHint:
+                'Acerca tu teléfono al dispositivo y verifica que esté encendido.',
+          ),
         );
       }
       target = list.first;
@@ -89,6 +102,12 @@ final class BleProvisioningStrategy implements IProvisioningStrategy {
         credentials: creds,
         prebuiltSchemaAJson: transportBundle['bleSchemaAJson']?.toString(),
         prebuiltSchemaBJson: transportBundle['bleSchemaBJson']?.toString(),
+        onDeviceConnectingWifi: () {
+          onStageChanged(
+            OnboardingVisualStage.awaitingConnection,
+            candidate: target,
+          );
+        },
       );
     }
 
@@ -107,6 +126,8 @@ final class SoftApProvisioningStrategy implements IProvisioningStrategy {
   SoftApProvisioningStrategy(this._softApRepository);
 
   final ISoftApProvisioningRepository _softApRepository;
+
+  ISoftApProvisioningRepository get softApRepository => _softApRepository;
 
   @override
   ProvisioningMethodId get methodId => ProvisioningMethodId.wifiHotspot;
@@ -161,7 +182,8 @@ final class SoftApProvisioningStrategy implements IProvisioningStrategy {
       serverName: (transportBundle['server'] ?? '127.0.0.1').toString(),
       serverPort: (transportBundle['port'] is int)
           ? transportBundle['port'] as int
-          : 1883,
+          : int.tryParse((transportBundle['port'] ?? '1883').toString()) ??
+              1883,
       mqttHost: transportBundle['mqttHost']?.toString(),
       mqttPort: (transportBundle['mqttPort'] is int)
           ? transportBundle['mqttPort'] as int
@@ -217,6 +239,7 @@ final class SmartConfigProvisioningStrategy implements IProvisioningStrategy {
     required Map<String, dynamic> transportBundle,
     required OnboardingStageCallback onStageChanged,
   }) async {
+    onStageChanged(OnboardingVisualStage.connecting);
     onStageChanged(OnboardingVisualStage.configuringWifi);
     final wifiCtx = await _smartConfigRepository.readActiveWifiContext();
     final ctxVal = wifiCtx.valueOrNull;
@@ -224,7 +247,7 @@ final class SmartConfigProvisioningStrategy implements IProvisioningStrategy {
     final creds = ProvisioningCredentials(
       ssid: context.wifiSsid,
       password: context.wifiPassword,
-      bssid: ctxVal?.bssid,
+      bssid: context.wifiBssid ?? ctxVal?.bssid,
       deviceKey: (transportBundle['devicekey'] ?? '').toString(),
       selfApiKey: (transportBundle['apikey'] ?? '').toString(),
     );
@@ -233,7 +256,7 @@ final class SmartConfigProvisioningStrategy implements IProvisioningStrategy {
     final broadcastRes = await _smartConfigRepository.broadcastSmartConfig(
       credentials: creds,
       localIpv4: ctxVal?.localIpv4,
-      timeout: const Duration(seconds: 30),
+      timeout: const Duration(seconds: 32),
     );
 
     return broadcastRes.fold(
@@ -246,8 +269,10 @@ final class SmartConfigProvisioningStrategy implements IProvisioningStrategy {
           ),
           transport: c.transport,
           ipAddress: c.ipAddress,
+          port: c.port ?? 8081,
           macOrBssid: c.macOrBssid,
           model: c.model == 'PSC-B67-GL' ? 'Smart Switch' : c.model,
+          firmwareVersion: c.firmwareVersion,
         );
         onStageChanged(OnboardingVisualStage.deviceFound, candidate: sanitized);
         return Ok(sanitized);
@@ -266,6 +291,8 @@ final class LocalNetworkProvisioningStrategy implements IProvisioningStrategy {
 
   final ILanSwitchRepository _lanRepository;
 
+  ILanSwitchRepository get lanRepository => _lanRepository;
+
   @override
   ProvisioningMethodId get methodId => ProvisioningMethodId.localNetworkSync;
 
@@ -274,12 +301,15 @@ final class LocalNetworkProvisioningStrategy implements IProvisioningStrategy {
 
   @override
   Future<Result<List<DiscoveredCandidate>>> discoverCandidates({
-    Duration timeout = const Duration(seconds: 5),
+    Duration timeout = const Duration(seconds: 4),
   }) async {
     final res = await _lanRepository.discoverMdnsSwitches(
       knownKeysByDeviceId: const <String, String>{},
       timeout: timeout,
     );
+    final mdnsAdapter =
+        _lanRepository is MdnsZeroconfLanAdapter ? _lanRepository : null;
+
     return res.fold(
       onOk: (switches) => Ok(
         switches
@@ -292,7 +322,20 @@ final class LocalNetworkProvisioningStrategy implements IProvisioningStrategy {
                 ),
                 transport: CandidateTransport.mdnsLan,
                 ipAddress: sw.hostIp,
+                port: sw.port,
                 model: sw.model == 'PSC-B67-GL' ? 'Smart Switch' : sw.model,
+                firmwareVersion: sw.firmwareVersion,
+                inspection: mdnsAdapter?.lastInspectionFor(sw.deviceId) ??
+                    DeviceStateInspection(
+                      status: DeviceConfigurationStatus.wifiConnected,
+                      hasWifiCredentials: true,
+                      wifiConnected: true,
+                      configuredSsid: sw.ssid,
+                      compatibleMethods:
+                          DeviceStateInspection.resolveCompatibleMethods(
+                        model: sw.model,
+                      ),
+                    ),
               ),
             )
             .toList(),
@@ -307,24 +350,60 @@ final class LocalNetworkProvisioningStrategy implements IProvisioningStrategy {
     required Map<String, dynamic> transportBundle,
     required OnboardingStageCallback onStageChanged,
   }) async {
-    if (context.targetCandidate != null) {
-      onStageChanged(
-        OnboardingVisualStage.deviceFound,
-        candidate: context.targetCandidate,
-      );
-      return Ok(context.targetCandidate!);
+    var target = context.targetCandidate;
+    if (target == null) {
+      onStageChanged(OnboardingVisualStage.searching);
+      final foundRes = await discoverCandidates();
+      if (foundRes case Err(:final failure)) return Err(failure);
+      final list = foundRes.valueOrNull ?? const <DiscoveredCandidate>[];
+      if (list.isEmpty) {
+        return const Err(
+          TimeoutFailure(
+            'No se detectaron equipos disponibles en tu red local.',
+          ),
+        );
+      }
+      target = list.first;
     }
-    onStageChanged(OnboardingVisualStage.searching);
-    final foundRes = await discoverCandidates();
-    if (foundRes case Err(:final failure)) return Err(failure);
-    final list = foundRes.valueOrNull ?? const <DiscoveredCandidate>[];
-    if (list.isEmpty) {
-      return const Err(
-        TimeoutFailure('No se detectaron equipos disponibles en tu red local.'),
-      );
+
+    onStageChanged(OnboardingVisualStage.deviceFound, candidate: target);
+    onStageChanged(OnboardingVisualStage.connecting, candidate: target);
+    onStageChanged(OnboardingVisualStage.configuringWifi, candidate: target);
+    onStageChanged(OnboardingVisualStage.sendingCredentials, candidate: target);
+
+    final lanAdapter = _lanRepository;
+    if (lanAdapter is MdnsZeroconfLanAdapter &&
+        target.ipAddress != null &&
+        target.ipAddress!.isNotEmpty) {
+      final serverHost =
+          (transportBundle['mqttHost'] ?? transportBundle['server'] ?? '')
+              .toString();
+      if (serverHost.isNotEmpty) {
+        await lanAdapter.pushBrokerConfigToLanDevice(
+          hostIp: target.ipAddress!,
+          port: target.port ?? 8081,
+          deviceId: target.id,
+          selfApiKey: (transportBundle['apikey'] ?? '').toString(),
+          configPayload: <String, dynamic>{
+            'mqtt_broker': serverHost,
+            'server': serverHost,
+            'mqtt_port': transportBundle['mqttPort'] ?? transportBundle['port'] ?? 1883,
+            'port': transportBundle['mqttPort'] ?? transportBundle['port'] ?? 1883,
+            'apikey': transportBundle['apikey'] ?? '',
+            'account': transportBundle['apikey'] ?? '',
+            'devicekey': transportBundle['devicekey'] ?? '',
+            if (transportBundle['bindToken'] != null)
+              'bind_token': transportBundle['bindToken'],
+            if (context.wifiSsid.trim().isNotEmpty) ...<String, dynamic>{
+              'ssid': context.wifiSsid.trim(),
+              'password': context.wifiPassword,
+            },
+          },
+        );
+      }
     }
-    onStageChanged(OnboardingVisualStage.deviceFound, candidate: list.first);
-    return Ok(list.first);
+
+    return Ok(target);
   }
 
   @override
@@ -368,6 +447,8 @@ final class ManualClaimProvisioningStrategy implements IProvisioningStrategy {
       transport: CandidateTransport.qrOrNfc,
     );
     onStageChanged(OnboardingVisualStage.deviceFound, candidate: candidate);
+    onStageChanged(OnboardingVisualStage.connecting, candidate: candidate);
+    onStageChanged(OnboardingVisualStage.sendingCredentials, candidate: candidate);
     return Ok(candidate);
   }
 
@@ -375,74 +456,631 @@ final class ManualClaimProvisioningStrategy implements IProvisioningStrategy {
   Future<void> cancel() async {}
 }
 
+final class _PendingCloudRegistration {
+  const _PendingCloudRegistration({
+    required this.candidate,
+    required this.method,
+    required this.wifiSsid,
+    this.customDeviceName,
+    this.roomName,
+  });
+
+  final DiscoveredCandidate candidate;
+  final ProvisioningMethodId method;
+  final String wifiSsid;
+  final String? customDeviceName;
+  final String? roomName;
+}
+
 /// Unified `ProvisioningManager` orchestrating all [IProvisioningStrategy] implementations,
-/// registering devices on `IoT.Api`, verifying online activation, and exposing the
-/// 11 standardized commercial `OnboardingVisualStage` states.
+/// native Wi-Fi scanning, encrypted per-account Wi-Fi credential persistence,
+/// verifiable device configuration state detection, concurrency locking, and
+/// both the 25-state `ProvisioningMachineState` and 11-state `OnboardingVisualStage`.
 final class ProvisioningManager extends ChangeNotifier {
   ProvisioningManager({
     required IotApiClient apiClient,
     required List<IProvisioningStrategy> strategies,
+    IWifiScannerService? wifiScanner,
+    ISavedWifiCredentialStore? credentialStore,
+    ProvisioningDiagnosticLogger? diagnosticLogger,
     this.onlinePollAttempts = 8,
     this.onlinePollInterval = const Duration(milliseconds: 1200),
   })  : _apiClient = apiClient,
         _strategiesByMethod = <ProvisioningMethodId, IProvisioningStrategy>{
           for (final s in strategies) s.methodId: s,
-        };
+        },
+        _wifiScanner = wifiScanner ?? NativeWifiScannerAdapter(),
+        _credentialStore = credentialStore ?? SavedWifiCredentialStore(),
+        _logger = diagnosticLogger ?? ProvisioningDiagnosticLogger() {
+    final activeSession = _apiClient.activeSession;
+    if (activeSession != null && activeSession.userId.isNotEmpty) {
+      _credentialStore.bindAccountSession(
+        tenantId: activeSession.tenantId,
+        userId: activeSession.userId,
+      );
+    }
+  }
 
   final IotApiClient _apiClient;
   final Map<ProvisioningMethodId, IProvisioningStrategy> _strategiesByMethod;
+  final IWifiScannerService _wifiScanner;
+  final ISavedWifiCredentialStore _credentialStore;
+  final ProvisioningDiagnosticLogger _logger;
   final int onlinePollAttempts;
   final Duration onlinePollInterval;
 
   OnboardingVisualStage _stage = OnboardingVisualStage.idle;
+  ProvisioningMachineState _machineState = ProvisioningMachineState.idle;
+  final List<ProvisioningMachineState> _machineStateHistory =
+      <ProvisioningMachineState>[ProvisioningMachineState.idle];
+
   List<DiscoveredCandidate> _candidates = const <DiscoveredCandidate>[];
   DiscoveredCandidate? _activeCandidate;
+  DeviceStateInspection? _activeInspection;
+  ProvisioningMethodId _recommendedMethod = ProvisioningMethodId.bleQuickPair;
+
+  WifiEnvironmentSnapshot? _wifiEnvironment;
+  List<ScannedWifiNetwork> _availableWifiNetworks =
+      const <ScannedWifiNetwork>[];
+  List<ScannedWifiNetwork> _detectedHotspotNetworks =
+      const <ScannedWifiNetwork>[];
+  List<SavedWifiProfile> _savedWifiProfiles = const <SavedWifiProfile>[];
+  bool _wifiScanSupported = false;
+  bool _wifiScanThrottled = false;
+  bool _isScanningWifi = false;
+  bool _isDiscoveringDevices = false;
+
   PlatformDevice? _lastAddedDevice;
   AppFailure? _lastFailure;
+  _PendingCloudRegistration? _pendingCloudRegistration;
+
   bool _cancelled = false;
+  bool _sessionInFlight = false;
+  bool _discoveryInFlight = false;
+  final Set<String> _provisioningChipIds = <String>{};
 
   OnboardingVisualStage get stage => _stage;
+  ProvisioningMachineState get machineState => _machineState;
+  List<ProvisioningMachineState> get machineStateHistory =>
+      List<ProvisioningMachineState>.unmodifiable(_machineStateHistory);
+
   List<DiscoveredCandidate> get candidates => _candidates;
   DiscoveredCandidate? get activeCandidate => _activeCandidate;
+  DeviceStateInspection? get activeInspection => _activeInspection;
+  DeviceOnboardingCase? get activeOnboardingCase =>
+      _activeInspection?.onboardingCase;
+  ProvisioningMethodId get recommendedMethod => _recommendedMethod;
+
+  WifiEnvironmentSnapshot? get wifiEnvironment => _wifiEnvironment;
+  List<ScannedWifiNetwork> get availableWifiNetworks => _availableWifiNetworks;
+  List<ScannedWifiNetwork> get detectedHotspotNetworks =>
+      _detectedHotspotNetworks;
+  List<SavedWifiProfile> get savedWifiProfiles => _savedWifiProfiles;
+  bool get wifiScanSupported => _wifiScanSupported;
+  bool get wifiScanThrottled => _wifiScanThrottled;
+  bool get isScanningWifi => _isScanningWifi;
+  bool get isDiscoveringDevices => _isDiscoveringDevices;
+  bool get hasPendingBackendRegistration => _pendingCloudRegistration != null;
+
   PlatformDevice? get lastAddedDevice => _lastAddedDevice;
   AppFailure? get lastFailure => _lastFailure;
+  List<ProvisioningDiagnosticEntry> get diagnosticLogs => _logger.entries;
+  IWifiScannerService get wifiScanner => _wifiScanner;
+  ISavedWifiCredentialStore get credentialStore => _credentialStore;
 
   bool get isBusy =>
-      _stage != OnboardingVisualStage.idle &&
-      _stage != OnboardingVisualStage.deviceAdded &&
-      _stage != OnboardingVisualStage.pairingError &&
-      _stage != OnboardingVisualStage.timeout &&
-      _stage != OnboardingVisualStage.alreadyBound;
+      _sessionInFlight ||
+      (_stage != OnboardingVisualStage.idle &&
+          _stage != OnboardingVisualStage.deviceAdded &&
+          _stage != OnboardingVisualStage.pairingError &&
+          _stage != OnboardingVisualStage.timeout &&
+          _stage != OnboardingVisualStage.alreadyBound);
 
   IProvisioningStrategy? strategyFor(ProvisioningMethodId method) =>
       _strategiesByMethod[method];
 
+  /// Binds the encrypted Wi-Fi credential store to the currently authenticated user.
+  Future<void> bindAccountSession({
+    required String tenantId,
+    required String userId,
+  }) async {
+    _credentialStore.bindAccountSession(tenantId: tenantId, userId: userId);
+    _savedWifiProfiles = await _credentialStore.listSavedProfiles();
+    notifyListeners();
+  }
+
+  /// Isolates and unbinds saved Wi-Fi credentials when the user signs out.
+  Future<void> unbindAccountSession({bool wipeStoredVault = false}) async {
+    await _credentialStore.unbindAccountSession(
+      wipeStoredVault: wipeStoredVault,
+    );
+    _savedWifiProfiles = const <SavedWifiProfile>[];
+    _pendingCloudRegistration = null;
+    notifyListeners();
+  }
+
+  void _syncSessionScopeFromApiClient() {
+    final active = _apiClient.activeSession;
+    if (active != null &&
+        active.userId.isNotEmpty &&
+        _credentialStore.activeScopeKey == null) {
+      _credentialStore.bindAccountSession(
+        tenantId: active.tenantId,
+        userId: active.userId,
+      );
+    }
+  }
+
   void reset() {
+    if (_sessionInFlight) return;
     _cancelled = false;
     _stage = OnboardingVisualStage.idle;
+    _machineState = ProvisioningMachineState.idle;
+    _machineStateHistory
+      ..clear()
+      ..add(ProvisioningMachineState.idle);
     _candidates = const <DiscoveredCandidate>[];
     _activeCandidate = null;
+    _activeInspection = null;
+    _recommendedMethod = ProvisioningMethodId.bleQuickPair;
     _lastAddedDevice = null;
     _lastFailure = null;
     notifyListeners();
+  }
+
+  /// Scans available Wi-Fi networks, separates temporary device hotspots (`VESIS-*`),
+  /// respects Android scan throttling, and reloads saved Wi-Fi profiles.
+  Future<WifiScanOutcome> refreshWifiNetworks({
+    bool forceRefresh = false,
+    bool requestPermissionsIfNeeded = false,
+  }) async {
+    _syncSessionScopeFromApiClient();
+    _isScanningWifi = true;
+    notifyListeners();
+
+    try {
+      var env = await _wifiScanner.getEnvironment();
+      _wifiEnvironment = env;
+
+      if (!env.wifiEnabled) {
+        _wifiScanSupported = env.scanSupported;
+        _availableWifiNetworks = const <ScannedWifiNetwork>[];
+        _detectedHotspotNetworks = const <ScannedWifiNetwork>[];
+        _savedWifiProfiles = await _credentialStore.listSavedProfiles();
+        if (!_sessionInFlight) {
+          _lastFailure = const WifiDisabledFailure(
+            'El Wi-Fi está desactivado en tu teléfono.',
+            recoveryHint: 'Activa el Wi-Fi para detectar las redes disponibles.',
+          );
+          _setMachineState(ProvisioningMachineState.wifiDisabled);
+          _logger.error(
+            ProvisioningMachineState.wifiDisabled,
+            'WiFi scan skipped because Wi-Fi radio is disabled',
+            reason: 'wifi_disabled',
+            recoveryAction: 'Enable Wi-Fi in system settings',
+          );
+        }
+        return WifiScanOutcome(
+          networks: const <ScannedWifiNetwork>[],
+          scanSupported: env.scanSupported,
+          wifiEnabled: false,
+          locationServiceEnabled: env.locationServiceEnabled,
+          permissionGranted: env.hasFineLocationPermission,
+        );
+      }
+
+      if (requestPermissionsIfNeeded &&
+          env.scanSupported &&
+          (!env.hasFineLocationPermission || !env.hasNearbyWifiPermission)) {
+        final granted = await _wifiScanner.requestWifiScanPermissions();
+        env = await _wifiScanner.getEnvironment();
+        _wifiEnvironment = env;
+        if (!granted && !env.hasFineLocationPermission && !_sessionInFlight) {
+          _lastFailure = const PermissionFailure(
+            'Permiso de ubicación requerido para detectar redes Wi-Fi.',
+            recoveryHint: 'Concede el permiso de ubicación cercana en Ajustes.',
+          );
+          _setMachineState(ProvisioningMachineState.permissionRequired);
+        }
+      }
+
+      final outcome = await _wifiScanner.scanNetworks(
+        forceRefresh: forceRefresh,
+      );
+      _wifiScanSupported = outcome.scanSupported;
+      _wifiScanThrottled = outcome.throttled;
+
+      final routers = <ScannedWifiNetwork>[];
+      final hotspots = <ScannedWifiNetwork>[];
+      for (final net in outcome.networks) {
+        if (net.isDeviceHotspot) {
+          hotspots.add(net);
+        } else {
+          routers.add(net);
+        }
+      }
+
+      // Ensure active connected Wi-Fi (if not a device hotspot) is always represented first
+      final currentSsid = env.currentSsid;
+      if (currentSsid != null &&
+          currentSsid.isNotEmpty &&
+          !routers.any((r) => r.ssid == currentSsid)) {
+        final probe = ScannedWifiNetwork(
+          ssid: currentSsid,
+          bssid: env.currentBssid,
+          bssids: env.currentBssid != null
+              ? <String>[env.currentBssid!]
+              : const <String>[],
+          rssi: env.currentRssi,
+          frequencyMhz: env.currentFrequencyMhz,
+          securityType: WifiSecurityType.wpa2,
+          is24Ghz: !env.currentLooks5Ghz,
+          is5Ghz: env.currentLooks5Ghz,
+          isConnected: true,
+        );
+        if (probe.isDeviceHotspot) {
+          hotspots.insert(0, probe);
+        } else {
+          routers.insert(0, probe);
+        }
+      }
+
+      _availableWifiNetworks = routers;
+      _detectedHotspotNetworks = hotspots;
+      _savedWifiProfiles = await _credentialStore.listSavedProfiles();
+      return outcome;
+    } finally {
+      _isScanningWifi = false;
+      notifyListeners();
+    }
+  }
+
+  /// Looks up saved encrypted credentials for [ssid] without logging or exposing secrets.
+  Future<ResolvedWifiCredential?> resolveSavedCredentialFor({
+    required String ssid,
+    WifiSecurityType? securityType,
+    String? bssid,
+  }) async {
+    _syncSessionScopeFromApiClient();
+    final cleanSsid = ssid.trim();
+    if (cleanSsid.isEmpty) return null;
+    _logger.info(_machineState, 'WiFi network selected: $cleanSsid');
+    final found = await _credentialStore.findCredential(
+      ssid: cleanSsid,
+      securityType: securityType,
+      bssid: bssid,
+    );
+    if (found != null) {
+      _logger.info(_machineState, 'Credentials available');
+    }
+    return found;
+  }
+
+  Future<SavedWifiProfile> saveOrUpdateWifiCredential({
+    required String ssid,
+    required String password,
+    required WifiSecurityType securityType,
+    String? bssid,
+    bool isHidden = false,
+  }) async {
+    _syncSessionScopeFromApiClient();
+    final saved = await _credentialStore.saveOrUpdateCredential(
+      ssid: ssid,
+      password: password,
+      securityType: securityType,
+      bssid: bssid,
+      isHidden: isHidden,
+    );
+    _savedWifiProfiles = await _credentialStore.listSavedProfiles();
+    notifyListeners();
+    return saved;
+  }
+
+  Future<void> deleteSavedWifiProfile(String profileId) async {
+    _syncSessionScopeFromApiClient();
+    await _credentialStore.deleteProfile(profileId);
+    _savedWifiProfiles = await _credentialStore.listSavedProfiles();
+    notifyListeners();
+  }
+
+  /// Full automatic onboarding initialization when the user opens "Add Device":
+  /// 1. Scans available Wi-Fi networks & loads remembered encrypted credentials.
+  /// 2. Discovers nearby devices across BLE Quick Pairing, LAN, and SoftAP beacons.
+  /// 3. Queries verifiable device configuration state and selects:
+  ///    - `Case A` (`unconfigured`) -> automatic `QuickPairing`!
+  ///    - `Case B` (`configured`) -> `MethodSelection` with compatible methods.
+  ///    - `Case C` (`configured_disconnected` / `connection_failed`) -> `RecoveryReconfiguration` without factory reset.
+  ///    - `Case D` (`unknown`) -> controlled inspection & guided method selection.
+  Future<void> initializeSmartOnboardingSession({
+    bool requestPermissions = true,
+    Duration discoveryTimeout = const Duration(seconds: 4),
+  }) async {
+    if (_sessionInFlight || _discoveryInFlight) return;
+    _discoveryInFlight = true;
+    _isDiscoveringDevices = true;
+    _cancelled = false;
+    _lastFailure = null;
+    notifyListeners();
+
+    try {
+      await refreshWifiNetworks(
+        forceRefresh: false,
+        requestPermissionsIfNeeded: requestPermissions,
+      );
+      if (_cancelled) return;
+      if (_machineState == ProvisioningMachineState.wifiDisabled) {
+        return;
+      }
+
+      await _discoverAndClassifyInternal(timeout: discoveryTimeout);
+    } finally {
+      _discoveryInFlight = false;
+      _isDiscoveringDevices = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> discoverAndClassifyNearbyDevice({
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    if (_sessionInFlight || _discoveryInFlight) return;
+    _discoveryInFlight = true;
+    _isDiscoveringDevices = true;
+    _cancelled = false;
+    _lastFailure = null;
+    notifyListeners();
+
+    try {
+      await _discoverAndClassifyInternal(timeout: timeout);
+    } finally {
+      _discoveryInFlight = false;
+      _isDiscoveringDevices = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _discoverAndClassifyInternal({
+    required Duration timeout,
+  }) async {
+    _setMachineState(ProvisioningMachineState.discovering);
+    _logger.info(
+      ProvisioningMachineState.discovering,
+      'Discovering nearby devices...',
+    );
+
+    final env = await _wifiScanner.getEnvironment();
+    _wifiEnvironment = env;
+    if (!env.wifiEnabled) {
+      _lastFailure = const WifiDisabledFailure(
+        'El Wi-Fi está desactivado en tu teléfono.',
+        recoveryHint: 'Activa el Wi-Fi para configurar el dispositivo.',
+      );
+      _setMachineState(ProvisioningMachineState.wifiDisabled);
+      return;
+    }
+
+    final bleStrategy = _strategiesByMethod[ProvisioningMethodId.bleQuickPair];
+    final lanStrategy =
+        _strategiesByMethod[ProvisioningMethodId.localNetworkSync];
+
+    final mergedCandidates = <DiscoveredCandidate>[];
+    AppFailure? bleFailure;
+
+    if (bleStrategy != null) {
+      if (!env.bluetoothEnabled) {
+        bleFailure = const BluetoothDisabledFailure(
+          'El Bluetooth está desactivado en tu teléfono.',
+          recoveryHint:
+              'Activa Bluetooth para detectar automáticamente dispositivos nuevos.',
+        );
+      } else {
+        final bleRes = await bleStrategy.discoverCandidates(timeout: timeout);
+        if (_cancelled) return;
+        bleRes.fold(
+          onOk: mergedCandidates.addAll,
+          onErr: (f) => bleFailure = f,
+        );
+      }
+    }
+
+    // If no BLE candidate yet, check LAN discovery & detected SoftAP hotspots
+    if (mergedCandidates.isEmpty && lanStrategy != null && !_cancelled) {
+      final lanTimeout = timeout > const Duration(seconds: 2)
+          ? const Duration(seconds: 2)
+          : timeout;
+      final lanRes = await lanStrategy.discoverCandidates(timeout: lanTimeout);
+      if (lanRes case Ok(:final value)) {
+        mergedCandidates.addAll(value);
+      }
+    }
+
+    if (mergedCandidates.isEmpty && _detectedHotspotNetworks.isNotEmpty) {
+      for (final ap in _detectedHotspotNetworks) {
+        final chipId = ap.extractedHotspotChipId ?? ap.ssid;
+        mergedCandidates.add(
+          DiscoveredCandidate(
+            id: chipId,
+            displayName: PresentationLabels.sanitizeCandidateName(
+              ap.ssid,
+              chipId,
+            ),
+            transport: CandidateTransport.softAp,
+            rssi: ap.rssi,
+            macOrBssid: ap.bssid,
+            model: BleGattProvisioningAdapter.inferModelFromAdvertisement(
+              ap.ssid,
+              const <String>{},
+            ),
+            inspection: const DeviceStateInspection(
+              status: DeviceConfigurationStatus.provisioningMode,
+              inProvisioningMode: true,
+              compatibleMethods: <ProvisioningMethodId>[
+                ProvisioningMethodId.wifiHotspot,
+                ProvisioningMethodId.bleQuickPair,
+              ],
+            ),
+          ),
+        );
+      }
+    }
+
+    if (_cancelled) return;
+
+    if (mergedCandidates.isEmpty) {
+      if (bleFailure is BluetoothDisabledFailure) {
+        _lastFailure = bleFailure;
+        _setMachineState(ProvisioningMachineState.bluetoothDisabled);
+        _logger.error(
+          ProvisioningMachineState.bluetoothDisabled,
+          'Nearby discovery blocked because Bluetooth is disabled',
+          reason: 'bluetooth_disabled',
+          recoveryAction: 'Enable Bluetooth or select Wi-Fi Hotspot Mode',
+        );
+        return;
+      }
+      if (bleFailure is PermissionFailure) {
+        _lastFailure = bleFailure;
+        _setMachineState(ProvisioningMachineState.permissionRequired);
+        _logger.error(
+          ProvisioningMachineState.permissionRequired,
+          'Nearby discovery requires Bluetooth/Location permissions',
+          reason: 'permission_denied',
+          recoveryAction: 'Grant nearby devices and location permissions',
+        );
+        return;
+      }
+      _candidates = const <DiscoveredCandidate>[];
+      _activeCandidate = null;
+      _activeInspection = null;
+      _setMachineState(ProvisioningMachineState.deviceNotFound);
+      _logger.info(
+        ProvisioningMachineState.deviceNotFound,
+        'No nearby devices found during initial scan',
+      );
+      return;
+    }
+
+    _candidates = mergedCandidates;
+    var primary = mergedCandidates.first;
+    _activeCandidate = primary;
+    _setMachineState(ProvisioningMachineState.deviceIdentified);
+    _setMachineState(ProvisioningMachineState.checkingConfiguration);
+
+    var inspection = primary.inspection;
+    // Perform explicit GATT `0014` state query when inspection wasn't in advertisement
+    // or when device reports stored credentials (so we retrieve `configured_ssid` & `last_wifi_error`)
+    if (primary.transport == CandidateTransport.bleGatt &&
+        bleStrategy is BleProvisioningStrategy) {
+      final Object repo = bleStrategy.bleRepository;
+      if (repo is IBleConfigurationInspector &&
+          (inspection == null ||
+              inspection.status != DeviceConfigurationStatus.unconfigured)) {
+        final inspectRes = await repo.inspectCandidateConfiguration(primary);
+        if (inspectRes case Ok(:final value)) {
+          inspection = value;
+          primary = primary.copyWith(inspection: value);
+          _activeCandidate = primary;
+          _candidates = <DiscoveredCandidate>[
+            primary,
+            ...mergedCandidates.skip(1),
+          ];
+        }
+      }
+    }
+
+    inspection ??= DeviceStateInspection(
+      status: primary.transport == CandidateTransport.bleGatt
+          ? DeviceConfigurationStatus.unconfigured
+          : DeviceConfigurationStatus.unknown,
+      hasWifiCredentials:
+          primary.transport == CandidateTransport.bleGatt ? false : null,
+      inProvisioningMode: true,
+      compatibleMethods: DeviceStateInspection.resolveCompatibleMethods(
+        model: primary.model,
+      ),
+    );
+    _activeInspection = inspection;
+
+    switch (inspection.onboardingCase) {
+      case DeviceOnboardingCase.caseAUnconfiguredAutoQuickPair:
+        _recommendedMethod = ProvisioningMethodId.bleQuickPair;
+        _setMachineState(ProvisioningMachineState.unconfigured);
+        _logger.info(
+          ProvisioningMachineState.unconfigured,
+          'Device state: Unconfigured',
+        );
+        _setMachineState(ProvisioningMachineState.quickPairing);
+        _logger.info(
+          ProvisioningMachineState.quickPairing,
+          'Method selected: Quick Pairing',
+        );
+      case DeviceOnboardingCase.caseBConfiguredSelectMethod:
+        _recommendedMethod = inspection.compatibleMethods.isNotEmpty
+            ? inspection.compatibleMethods.first
+            : ProvisioningMethodId.localNetworkSync;
+        _setMachineState(ProvisioningMachineState.configured);
+        _logger.info(
+          ProvisioningMachineState.configured,
+          'Device state: Configured',
+        );
+        _setMachineState(ProvisioningMachineState.methodSelection);
+      case DeviceOnboardingCase.caseCDisconnectedRecovery:
+        _recommendedMethod = inspection.compatibleMethods.contains(
+                  ProvisioningMethodId.bleQuickPair,
+                ) &&
+                primary.transport == CandidateTransport.bleGatt
+            ? ProvisioningMethodId.bleQuickPair
+            : (inspection.compatibleMethods.isNotEmpty
+                ? inspection.compatibleMethods.first
+                : ProvisioningMethodId.bleQuickPair);
+        _setMachineState(ProvisioningMachineState.configured);
+        _setMachineState(ProvisioningMachineState.recoveryRequired);
+        _setMachineState(ProvisioningMachineState.recoveryReconfiguration);
+        _logger.info(
+          ProvisioningMachineState.recoveryReconfiguration,
+          'Device state: Configured but disconnected (${inspection.status.name}) — offering connectivity recovery',
+        );
+      case DeviceOnboardingCase.caseDUnknownControlledFallback:
+        _recommendedMethod = primary.transport == CandidateTransport.softAp
+            ? ProvisioningMethodId.wifiHotspot
+            : ProvisioningMethodId.bleQuickPair;
+        _setMachineState(ProvisioningMachineState.methodSelection);
+        _logger.info(
+          ProvisioningMachineState.methodSelection,
+          'Device state: Unknown — presenting guided compatible methods',
+        );
+    }
   }
 
   Future<Result<List<DiscoveredCandidate>>> scanForDevices(
     ProvisioningMethodId method, {
     Duration timeout = const Duration(seconds: 6),
   }) async {
+    if (_sessionInFlight) {
+      return const Err(
+        ValidationFailure('Ya hay una operación de configuración en curso.'),
+      );
+    }
     final strategy = _strategiesByMethod[method];
     if (strategy == null) {
-      return const Err(ValidationFailure('Método de vinculación no disponible.'));
+      return const Err(
+        ValidationFailure('Método de vinculación no disponible.'),
+      );
     }
 
     _cancelled = false;
     _lastFailure = null;
     _setStage(OnboardingVisualStage.searching);
+    _setMachineState(ProvisioningMachineState.discovering);
+    _logger.info(
+      ProvisioningMachineState.discovering,
+      'Discovering nearby devices...',
+    );
 
     final res = await strategy.discoverCandidates(timeout: timeout);
     if (_cancelled) {
       _setStage(OnboardingVisualStage.idle);
+      _setMachineState(ProvisioningMachineState.cancelled);
       return const Ok(<DiscoveredCandidate>[]);
     }
 
@@ -451,9 +1089,12 @@ final class ProvisioningManager extends ChangeNotifier {
         _candidates = list;
         if (list.isNotEmpty) {
           _activeCandidate = list.first;
+          _activeInspection = list.first.inspection;
           _setStage(OnboardingVisualStage.deviceFound);
+          _setMachineState(ProvisioningMachineState.deviceIdentified);
         } else {
           _setStage(OnboardingVisualStage.timeout);
+          _setMachineState(ProvisioningMachineState.deviceNotFound);
         }
         return Ok(list);
       },
@@ -464,6 +1105,7 @@ final class ProvisioningManager extends ChangeNotifier {
               ? OnboardingVisualStage.timeout
               : OnboardingVisualStage.pairingError,
         );
+        _setMachineState(_mapFailureToMachineState(f));
         return Err(f);
       },
     );
@@ -472,6 +1114,24 @@ final class ProvisioningManager extends ChangeNotifier {
   Future<Result<ProvisioningOutcome>> executeProvisioning(
     ProvisioningRequestContext request,
   ) async {
+    // Concurrency guard: prevent overlapping sessions or duplicate calls on the same hardware
+    final candidateKey = (request.targetCandidate?.id ??
+            request.manualDeviceId ??
+            request.hotspotSsid ??
+            '')
+        .trim()
+        .toUpperCase();
+
+    if (_sessionInFlight ||
+        (candidateKey.isNotEmpty &&
+            _provisioningChipIds.contains(candidateKey))) {
+      return const Err(
+        ValidationFailure(
+          'Ya hay una configuración activa en curso. Espera un momento.',
+        ),
+      );
+    }
+
     final strategy = _strategiesByMethod[request.method];
     if (strategy == null) {
       const err = ValidationFailure('Método de vinculación no disponible.');
@@ -480,147 +1140,375 @@ final class ProvisioningManager extends ChangeNotifier {
       return const Err(err);
     }
 
+    _syncSessionScopeFromApiClient();
+    _sessionInFlight = true;
+    if (candidateKey.isNotEmpty) {
+      _provisioningChipIds.add(candidateKey);
+    }
     _cancelled = false;
     _lastFailure = null;
     _lastAddedDevice = null;
 
-    // Step 1: Resolve candidate identity first when not yet known
-    DiscoveredCandidate? resolvedCandidate = request.targetCandidate;
-    if (resolvedCandidate == null &&
-        request.method == ProvisioningMethodId.bleQuickPair) {
-      _setStage(OnboardingVisualStage.searching);
-      final scan = await strategy.discoverCandidates(
-        timeout: const Duration(seconds: 6),
-      );
-      if (scan case Err(:final failure)) {
-        return _failWith(failure);
-      }
-      final list = scan.valueOrNull ?? const <DiscoveredCandidate>[];
-      if (list.isEmpty) {
-        return _failWith(
-          const TimeoutFailure('No se detectaron dispositivos cercanos.'),
+    try {
+      // Scenario 16: Idempotent retry when hardware already connected to Wi-Fi
+      // and only cloud registration failed on the previous attempt.
+      final pending = _pendingCloudRegistration;
+      if (pending != null &&
+          pending.method == request.method &&
+          (request.targetCandidate == null ||
+              request.targetCandidate!.id == pending.candidate.id)) {
+        _pendingCloudRegistration = null;
+        return await _finalizeCloudRegistration(
+          transferredCandidate: pending.candidate,
+          resolvedCandidate: pending.candidate,
+          request: request,
+          preMintedBundle: null,
         );
       }
-      resolvedCandidate = list.first;
-      _activeCandidate = resolvedCandidate;
-      _candidates = list;
-      _setStage(OnboardingVisualStage.deviceFound);
-    }
 
-    if (_cancelled) return const Err(ValidationFailure('Cancelado.'));
-
-    // For Wi-Fi Hotspot or Local Network without pre-selected candidate, discover identity
-    if (resolvedCandidate == null &&
-        (request.method == ProvisioningMethodId.wifiHotspot ||
-            request.method == ProvisioningMethodId.localNetworkSync)) {
-      _setStage(OnboardingVisualStage.searching);
-      final disc = await strategy.discoverCandidates(
-        timeout: const Duration(seconds: 5),
-      );
-      if (disc case Ok(:final value) when value.isNotEmpty) {
-        resolvedCandidate = value.first;
-        _activeCandidate = resolvedCandidate;
-        _setStage(OnboardingVisualStage.deviceFound);
+      // Radio state preconditions
+      final env = await _wifiScanner.getEnvironment();
+      _wifiEnvironment = env;
+      if (request.method == ProvisioningMethodId.bleQuickPair &&
+          !env.bluetoothEnabled) {
+        return _failWith(
+          const BluetoothDisabledFailure(
+            'El Bluetooth está desactivado en tu teléfono.',
+            recoveryHint:
+                'Activa Bluetooth para configurar tu dispositivo automáticamente.',
+          ),
+        );
       }
-    } else if (resolvedCandidate != null) {
-      _activeCandidate = resolvedCandidate;
-      _setStage(OnboardingVisualStage.deviceFound);
-    }
-
-    final initialChipId = resolvedCandidate?.id ??
-        request.manualDeviceId?.trim() ??
-        '';
-
-    // Step 2: If Manual Claim Code has a secret claim token, call `/devices/claim`;
-    // otherwise pre-mint platform credentials on `IoT.Api` (`/devices/provision`)
-    // while keeping visual stage at `deviceFound` until physical link starts.
-    ProvisionedDeviceBundle? cloudBundle;
-
-    if (request.method == ProvisioningMethodId.manualClaimCode &&
-        request.claimCode != null &&
-        request.claimCode!.trim().isNotEmpty) {
-      final claimRes = await _apiClient.claimDevice(
-        chipId: initialChipId,
-        claimSecret: request.claimCode!.trim(),
-        name: request.customDeviceName,
-        model: resolvedCandidate?.model,
-      );
-      if (claimRes case Err(:final failure)) {
-        return _failWith(failure);
+      if ((request.method == ProvisioningMethodId.wifiHotspot ||
+              request.method == ProvisioningMethodId.smartConfigBroadcast ||
+              request.method == ProvisioningMethodId.localNetworkSync) &&
+          !env.wifiEnabled) {
+        return _failWith(
+          const WifiDisabledFailure(
+            'El Wi-Fi está desactivado en tu teléfono.',
+            recoveryHint: 'Activa el Wi-Fi para continuar con la configuración.',
+          ),
+        );
       }
-      cloudBundle =
-          claimRes.valueOrNull?.resolveEffectiveHostForApi(_apiClient.apiHost);
-    } else if (initialChipId.isNotEmpty) {
-      final provRes = await _apiClient.provisionDevice(
-        chipId: initialChipId,
-        macAddress: resolvedCandidate?.macOrBssid,
-        name: request.customDeviceName ?? resolvedCandidate?.displayName,
-        model: resolvedCandidate?.model,
-        capabilities: _inferCapabilities(
-          resolvedCandidate?.model,
-          initialChipId,
-        ),
-        pairingMode: _apiPairingModeName(request.method),
-        wifiSsid: request.wifiSsid,
-        wifiPassword: request.wifiPassword,
-      );
-      if (provRes case Err(:final failure)) {
-        return _failWith(failure);
-      }
-      cloudBundle =
-          provRes.valueOrNull?.resolveEffectiveHostForApi(_apiClient.apiHost);
-    }
 
-    if (_cancelled) return const Err(ValidationFailure('Cancelado.'));
+      // Resolve Wi-Fi SSID & remembered encrypted password when applicable
+      final requiresWifiCredentials =
+          request.method == ProvisioningMethodId.bleQuickPair ||
+              request.method == ProvisioningMethodId.wifiHotspot ||
+              request.method == ProvisioningMethodId.smartConfigBroadcast;
 
-    // Step 3: Transfer credentials to hardware via the selected strategy
-    final transportMap = cloudBundle?.toTransportMap(
-          wifiSsid: request.wifiSsid,
-          wifiPassword: request.wifiPassword,
-        ) ??
-        <String, dynamic>{
-          'ssid': request.wifiSsid,
-          'pass': request.wifiPassword,
-          'password': request.wifiPassword,
-        };
+      var effectiveSsid = request.wifiSsid.trim();
+      var effectivePassword = request.wifiPassword;
+      var effectiveSecurity = request.wifiSecurityType;
+      final effectiveBssid = request.wifiBssid;
 
-    final enrichedRequest = ProvisioningRequestContext(
-      method: request.method,
-      wifiSsid: request.wifiSsid,
-      wifiPassword: request.wifiPassword,
-      customDeviceName: request.customDeviceName,
-      roomName: request.roomName,
-      targetCandidate: resolvedCandidate,
-      hotspotSsid: request.hotspotSsid,
-      hotspotPassword: request.hotspotPassword,
-      manualHost: request.manualHost,
-      manualDeviceId: request.manualDeviceId,
-      claimCode: request.claimCode,
-      cellularApn: request.cellularApn,
-    );
-
-    final transferRes = await strategy.transferCredentials(
-      context: enrichedRequest,
-      transportBundle: transportMap,
-      onStageChanged: (nextStage, {candidate}) {
-        if (candidate != null) {
-          _activeCandidate = candidate;
+      if (requiresWifiCredentials) {
+        if (effectiveSsid.isEmpty &&
+            env.currentSsid != null &&
+            env.currentSsid!.isNotEmpty) {
+          final currentProbe = ScannedWifiNetwork(
+            ssid: env.currentSsid!,
+            securityType: WifiSecurityType.wpa2,
+          );
+          if (!currentProbe.isDeviceHotspot) {
+            effectiveSsid = env.currentSsid!;
+          }
         }
-        _setStage(nextStage);
-      },
-    );
+        if (effectiveSsid.isEmpty) {
+          return _failWith(
+            const ValidationFailure(
+              'Selecciona tu red Wi-Fi antes de continuar.',
+            ),
+          );
+        }
 
-    if (transferRes case Err(:final failure)) {
-      return _failWith(failure);
+        _logger.info(_machineState, 'WiFi network selected: $effectiveSsid');
+
+        if (effectiveSecurity == WifiSecurityType.open) {
+          effectivePassword = '';
+        } else if (effectivePassword.isEmpty) {
+          final saved = await _credentialStore.findCredential(
+            ssid: effectiveSsid,
+            securityType: effectiveSecurity,
+            bssid: effectiveBssid,
+          );
+          if (saved != null) {
+            effectivePassword = saved.password;
+            effectiveSecurity ??= saved.profile.securityType;
+            _logger.info(_machineState, 'Credentials available');
+          }
+        }
+      }
+
+      // Step 1: Emit standardized `searching` stage & resolve candidate identity
+      _setStage(OnboardingVisualStage.searching);
+      _setMachineState(ProvisioningMachineState.discovering);
+
+      DiscoveredCandidate? resolvedCandidate = request.targetCandidate;
+      if (resolvedCandidate == null &&
+          request.method == ProvisioningMethodId.bleQuickPair) {
+        final scan = await strategy.discoverCandidates(
+          timeout: const Duration(seconds: 6),
+        );
+        if (scan case Err(:final failure)) {
+          return _failWith(failure);
+        }
+        final list = scan.valueOrNull ?? const <DiscoveredCandidate>[];
+        if (list.isEmpty) {
+          return _failWith(
+            const TimeoutFailure(
+              'No se detectaron dispositivos cercanos.',
+              recoveryHint:
+                  'Acerca tu teléfono al dispositivo y verifica que su indicador parpadee.',
+            ),
+          );
+        }
+        resolvedCandidate = list.first;
+        _activeCandidate = resolvedCandidate;
+        _activeInspection = resolvedCandidate.inspection;
+        _candidates = list;
+        _setStage(OnboardingVisualStage.deviceFound);
+        _setMachineState(ProvisioningMachineState.deviceIdentified);
+      } else if (resolvedCandidate == null &&
+          request.method == ProvisioningMethodId.localNetworkSync) {
+        final disc = await strategy.discoverCandidates(
+          timeout: const Duration(seconds: 4),
+        );
+        if (disc case Ok(:final value) when value.isNotEmpty) {
+          resolvedCandidate = value.first;
+          _activeCandidate = resolvedCandidate;
+          _activeInspection = resolvedCandidate.inspection;
+          _setStage(OnboardingVisualStage.deviceFound);
+          _setMachineState(ProvisioningMachineState.deviceIdentified);
+        }
+      } else if (resolvedCandidate == null &&
+          request.method == ProvisioningMethodId.wifiHotspot &&
+          (request.hotspotSsid == null ||
+              request.hotspotSsid!.trim().isEmpty)) {
+        // User may already be connected manually to the device's SoftAP
+        final disc = await strategy.discoverCandidates(
+          timeout: const Duration(seconds: 4),
+        );
+        if (disc case Ok(:final value) when value.isNotEmpty) {
+          resolvedCandidate = value.first;
+          _activeCandidate = resolvedCandidate;
+          _activeInspection = resolvedCandidate.inspection;
+          _setStage(OnboardingVisualStage.deviceFound);
+          _setMachineState(ProvisioningMachineState.deviceIdentified);
+        }
+      } else if (resolvedCandidate != null) {
+        _activeCandidate = resolvedCandidate;
+        _activeInspection =
+            resolvedCandidate.inspection ?? _activeInspection;
+        _setStage(OnboardingVisualStage.deviceFound);
+        _setMachineState(ProvisioningMachineState.deviceIdentified);
+      }
+
+      if (_cancelled) {
+        return _failWith(const CancelledFailure());
+      }
+
+      // Extract ChipId from hotspot SSID (`VESIS-B81B05BBBC2C` -> `B81B05BBBC2C`)
+      // BEFORE binding to the no-Internet SoftAP so cloud credentials can be minted while online!
+      final hotspotExtractedChipId = (request.hotspotSsid != null &&
+              request.hotspotSsid!.trim().isNotEmpty)
+          ? ScannedWifiNetwork(
+              ssid: request.hotspotSsid!.trim(),
+              securityType: WifiSecurityType.open,
+            ).extractedHotspotChipId
+          : null;
+
+      final initialChipId = resolvedCandidate?.id ??
+          hotspotExtractedChipId ??
+          request.manualDeviceId?.trim() ??
+          '';
+
+      final inferredHotspotModel = (resolvedCandidate?.model == null &&
+              request.hotspotSsid != null &&
+              request.hotspotSsid!.trim().isNotEmpty)
+          ? BleGattProvisioningAdapter.inferModelFromAdvertisement(
+              request.hotspotSsid!.trim(),
+              const <String>{},
+            )
+          : resolvedCandidate?.model;
+
+      // Step 2: Pre-mint platform credentials on `IoT.Api` WITHOUT sending `wifiPassword`
+      ProvisionedDeviceBundle? cloudBundle;
+
+      if (request.method == ProvisioningMethodId.manualClaimCode &&
+          request.claimCode != null &&
+          request.claimCode!.trim().isNotEmpty) {
+        final claimRes = await _apiClient.claimDevice(
+          chipId: initialChipId,
+          claimSecret: request.claimCode!.trim(),
+          name: request.customDeviceName,
+          model: inferredHotspotModel,
+        );
+        if (claimRes case Err(:final failure)) {
+          return _failWith(_classifyCloudFailure(failure));
+        }
+        cloudBundle = claimRes.valueOrNull
+            ?.resolveEffectiveHostForApi(_apiClient.apiHost);
+      } else if (initialChipId.isNotEmpty) {
+        final provRes = await _apiClient.provisionDevice(
+          chipId: initialChipId,
+          macAddress: resolvedCandidate?.macOrBssid,
+          name: request.customDeviceName ?? resolvedCandidate?.displayName,
+          model: inferredHotspotModel,
+          capabilities: _inferCapabilities(inferredHotspotModel, initialChipId),
+          pairingMode: _apiPairingModeName(request.method),
+          // Never transmit Wi-Fi credentials to the cloud backend
+          wifiSsid: null,
+          wifiPassword: null,
+        );
+        if (provRes case Ok(:final value)) {
+          cloudBundle = value.resolveEffectiveHostForApi(_apiClient.apiHost);
+        } else if (provRes case Err(:final failure)) {
+          // In SoftAP mode, if the phone is ALREADY manually connected to a no-Internet
+          // hotspot, defer cloud registration until after `restoreHomeWifiConnection()`!
+          final deferUntilWifiRestored =
+              request.method == ProvisioningMethodId.wifiHotspot &&
+                  failure is! AlreadyBoundFailure &&
+                  failure is! ValidationFailure;
+          if (!deferUntilWifiRestored) {
+            return _failWith(_classifyCloudFailure(failure));
+          }
+        }
+      }
+
+      if (_cancelled) {
+        return _failWith(const CancelledFailure());
+      }
+
+      // Step 3: Transfer credentials to hardware via the selected strategy
+      _setMachineState(ProvisioningMachineState.provisioning);
+      _logger.info(
+        ProvisioningMachineState.provisioning,
+        'Sending configuration...',
+      );
+
+      final fallbackServerHost =
+          _apiClient.apiHost.isNotEmpty ? _apiClient.apiHost : '127.0.0.1';
+      final transportMap = cloudBundle?.toTransportMap(
+            wifiSsid: effectiveSsid,
+            wifiPassword: effectivePassword,
+          ) ??
+          <String, dynamic>{
+            'ssid': effectiveSsid,
+            'pass': effectivePassword,
+            'password': effectivePassword,
+            'server': fallbackServerHost,
+            'mqttHost': fallbackServerHost,
+            'port': 1883,
+            'mqttPort': 1883,
+          };
+
+      final enrichedRequest = ProvisioningRequestContext(
+        method: request.method,
+        wifiSsid: effectiveSsid,
+        wifiPassword: effectivePassword,
+        wifiSecurityType: effectiveSecurity,
+        wifiBssid: effectiveBssid,
+        isHiddenWifi: request.isHiddenWifi,
+        customDeviceName: request.customDeviceName,
+        roomName: request.roomName,
+        targetCandidate: resolvedCandidate,
+        hotspotSsid: request.hotspotSsid,
+        hotspotPassword: request.hotspotPassword,
+        manualHost: request.manualHost,
+        manualDeviceId: request.manualDeviceId,
+        claimCode: request.claimCode,
+        cellularApn: request.cellularApn,
+      );
+
+      final transferRes = await strategy.transferCredentials(
+        context: enrichedRequest,
+        transportBundle: transportMap,
+        onStageChanged: (nextStage, {candidate}) {
+          if (candidate != null) {
+            _activeCandidate = candidate;
+            if (candidate.inspection != null) {
+              _activeInspection = candidate.inspection;
+            }
+          }
+          _setStage(nextStage);
+          if (nextStage == OnboardingVisualStage.awaitingConnection) {
+            _setMachineState(ProvisioningMachineState.waitingForDevice);
+            _logger.info(
+              ProvisioningMachineState.waitingForDevice,
+              'Waiting for device connection...',
+            );
+          }
+        },
+      );
+
+      if (_cancelled) {
+        return _failWith(const CancelledFailure());
+      }
+
+      if (transferRes case Err(:final failure)) {
+        return _failWith(failure);
+      }
+
+      final transferredCandidate = transferRes.valueOrNull!;
+      _activeCandidate = transferredCandidate;
+      _logger.info(
+        ProvisioningMachineState.verifyingConnection,
+        'Device connected to WiFi',
+      );
+
+      // Persist validated Wi-Fi credentials in the encrypted local account vault
+      if (requiresWifiCredentials && effectiveSsid.isNotEmpty) {
+        final resolvedSec = effectiveSecurity ??
+            (effectivePassword.isEmpty
+                ? WifiSecurityType.open
+                : WifiSecurityType.wpa2);
+        await saveOrUpdateWifiCredential(
+          ssid: effectiveSsid,
+          password: effectivePassword,
+          securityType: resolvedSec,
+          bssid: effectiveBssid,
+          isHidden: request.isHiddenWifi,
+        );
+      }
+
+      // If SoftAP restored Home Wi-Fi and cloudBundle was deferred, allow brief OS DHCP settle
+      if (request.method == ProvisioningMethodId.wifiHotspot &&
+          cloudBundle == null &&
+          onlinePollInterval > Duration.zero) {
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      }
+
+      return await _finalizeCloudRegistration(
+        transferredCandidate: transferredCandidate,
+        resolvedCandidate: resolvedCandidate,
+        request: enrichedRequest,
+        preMintedBundle: cloudBundle,
+      );
+    } finally {
+      _sessionInFlight = false;
+      if (candidateKey.isNotEmpty) {
+        _provisioningChipIds.remove(candidateKey);
+      }
+      notifyListeners();
     }
-    final transferredCandidate = transferRes.valueOrNull!;
-    _activeCandidate = transferredCandidate;
+  }
 
-    // Step 4: Await device connection on the network (`Esperando conexión`)
+  Future<Result<ProvisioningOutcome>> _finalizeCloudRegistration({
+    required DiscoveredCandidate transferredCandidate,
+    required DiscoveredCandidate? resolvedCandidate,
+    required ProvisioningRequestContext request,
+    required ProvisionedDeviceBundle? preMintedBundle,
+  }) async {
     _setStage(OnboardingVisualStage.awaitingConnection);
+    _setMachineState(ProvisioningMachineState.verifyingConnection);
 
-    // Step 5: Finalize registration & metadata on `IoT.Api` (`Registrando dispositivo`)
     _setStage(OnboardingVisualStage.registeringDevice);
+    _setMachineState(ProvisioningMachineState.registering);
+
+    var cloudBundle = preMintedBundle;
+    final bundleWasMintedAfterTransfer = cloudBundle == null;
+
     if (cloudBundle == null) {
       final provRes = await _apiClient.provisionDevice(
         chipId: transferredCandidate.id,
@@ -632,14 +1520,56 @@ final class ProvisioningManager extends ChangeNotifier {
           transferredCandidate.id,
         ),
         pairingMode: _apiPairingModeName(request.method),
-        wifiSsid: request.wifiSsid,
-        wifiPassword: request.wifiPassword,
+        wifiSsid: null,
+        wifiPassword: null,
       );
       if (provRes case Err(:final failure)) {
-        return _failWith(failure);
+        final classified = _classifyCloudFailure(failure);
+        if (classified is BackendRegistrationFailure) {
+          _pendingCloudRegistration = _PendingCloudRegistration(
+            candidate: transferredCandidate,
+            method: request.method,
+            wifiSsid: request.wifiSsid,
+            customDeviceName: request.customDeviceName,
+            roomName: request.roomName,
+          );
+        }
+        return _failWith(classified);
       }
       cloudBundle =
           provRes.valueOrNull!.resolveEffectiveHostForApi(_apiClient.apiHost);
+    }
+
+    // For SmartConfig (or deferred SoftAP), inject the minted broker & API key
+    // over LAN `/zeroconf/config` so the device connects to MQTT immediately!
+    if ((request.method == ProvisioningMethodId.smartConfigBroadcast ||
+            bundleWasMintedAfterTransfer) &&
+        transferredCandidate.ipAddress != null &&
+        transferredCandidate.ipAddress!.isNotEmpty) {
+      final lanStrategy =
+          _strategiesByMethod[ProvisioningMethodId.localNetworkSync];
+      if (lanStrategy is LocalNetworkProvisioningStrategy) {
+        final lanRepo = lanStrategy.lanRepository;
+        if (lanRepo is MdnsZeroconfLanAdapter) {
+          await lanRepo.pushBrokerConfigToLanDevice(
+            hostIp: transferredCandidate.ipAddress!,
+            port: transferredCandidate.port ?? 8081,
+            deviceId: transferredCandidate.id,
+            selfApiKey: cloudBundle.apiKey,
+            configPayload: <String, dynamic>{
+              'mqtt_broker': cloudBundle.brokerHost,
+              'server': cloudBundle.brokerHost,
+              'mqtt_port': cloudBundle.brokerPort,
+              'port': cloudBundle.brokerPort,
+              'apikey': cloudBundle.apiKey,
+              'account': cloudBundle.apiKey,
+              'devicekey': cloudBundle.deviceKey,
+              if (cloudBundle.bindToken.isNotEmpty)
+                'bind_token': cloudBundle.bindToken,
+            },
+          );
+        }
+      }
     }
 
     PlatformDevice? verifiedDevice;
@@ -691,8 +1621,14 @@ final class ProvisioningManager extends ChangeNotifier {
           operationalStatus: isOnlineNow ? 'Online' : 'Offline',
         );
 
+    _pendingCloudRegistration = null;
     _lastAddedDevice = finalDevice;
+    _setMachineState(ProvisioningMachineState.completed);
     _setStage(OnboardingVisualStage.deviceAdded);
+    _logger.info(
+      ProvisioningMachineState.completed,
+      'Registration completed',
+    );
 
     return Ok(
       ProvisioningOutcome(
@@ -703,24 +1639,106 @@ final class ProvisioningManager extends ChangeNotifier {
     );
   }
 
+  /// Retries only the cloud registration step when hardware provisioning already
+  /// succeeded (`BackendRegistrationFailed`), preventing duplicate hardware resets.
+  Future<Result<ProvisioningOutcome>> retryPendingBackendRegistration() async {
+    final pending = _pendingCloudRegistration;
+    if (pending == null) {
+      return const Err(
+        ValidationFailure('No hay un registro pendiente por reintentar.'),
+      );
+    }
+    return executeProvisioning(
+      ProvisioningRequestContext(
+        method: pending.method,
+        wifiSsid: pending.wifiSsid,
+        targetCandidate: pending.candidate,
+        customDeviceName: pending.customDeviceName,
+        roomName: pending.roomName,
+      ),
+    );
+  }
+
+  /// Cleans up BLE scans, SoftAP network bindings, UDP sockets, and concurrency locks
+  /// when the user cancels or when the OS interrupts/backgrounds the app.
   Future<void> cancelActive() async {
     _cancelled = true;
     for (final s in _strategiesByMethod.values) {
       await s.cancel();
     }
+    _sessionInFlight = false;
+    _discoveryInFlight = false;
+    _isDiscoveringDevices = false;
+    _provisioningChipIds.clear();
+    _setMachineState(ProvisioningMachineState.cancelled);
     _setStage(OnboardingVisualStage.idle);
+    _logger.info(
+      ProvisioningMachineState.cancelled,
+      'Provisioning session cancelled and resources released',
+    );
+  }
+
+  AppFailure _classifyCloudFailure(AppFailure failure) {
+    if (failure is AlreadyBoundFailure) {
+      return failure;
+    }
+    return BackendRegistrationFailure(
+      failure.message,
+      recoveryHint:
+          'Verifica tu conexión a internet y pulsa Intentar nuevamente para finalizar el registro.',
+    );
+  }
+
+  ProvisioningMachineState _mapFailureToMachineState(AppFailure failure) {
+    return switch (failure) {
+      PermissionFailure() => ProvisioningMachineState.permissionRequired,
+      BluetoothDisabledFailure() => ProvisioningMachineState.bluetoothDisabled,
+      WifiDisabledFailure() => ProvisioningMachineState.wifiDisabled,
+      InvalidCredentialsFailure() =>
+        ProvisioningMachineState.invalidCredentials,
+      DeviceRejectedCredentialsFailure() =>
+        ProvisioningMachineState.deviceRejectedCredentials,
+      ConnectionLostFailure() => ProvisioningMachineState.connectionLost,
+      BackendRegistrationFailure() =>
+        ProvisioningMachineState.backendRegistrationFailed,
+      TimeoutFailure() => ProvisioningMachineState.provisioningTimeout,
+      CancelledFailure() => ProvisioningMachineState.cancelled,
+      AlreadyBoundFailure() => ProvisioningMachineState.recoveryRequired,
+      _ => ProvisioningMachineState.connectionLost,
+    };
   }
 
   Result<ProvisioningOutcome> _failWith(AppFailure failure) {
     _lastFailure = failure;
-    if (failure is AlreadyBoundFailure) {
+    final nextMachineState = _mapFailureToMachineState(failure);
+    _setMachineState(nextMachineState);
+
+    if (failure is CancelledFailure) {
+      _setStage(OnboardingVisualStage.idle);
+    } else if (failure is AlreadyBoundFailure) {
       _setStage(OnboardingVisualStage.alreadyBound);
     } else if (failure is TimeoutFailure) {
       _setStage(OnboardingVisualStage.timeout);
     } else {
       _setStage(OnboardingVisualStage.pairingError);
     }
+
+    _logger.error(
+      nextMachineState,
+      failure.message,
+      reason: failure.code ?? failure.runtimeType.toString(),
+      recoveryAction:
+          failure.recoveryHint ?? 'Review device state and retry provisioning',
+    );
     return Err(failure);
+  }
+
+  void _setMachineState(ProvisioningMachineState next) {
+    _machineState = next;
+    if (_machineStateHistory.isEmpty || _machineStateHistory.last != next) {
+      _machineStateHistory.add(next);
+    }
+    notifyListeners();
   }
 
   void _setStage(OnboardingVisualStage next) {

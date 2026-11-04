@@ -1,4 +1,5 @@
 import '../../core/result/result.dart';
+import '../entities/device_configuration_state.dart';
 import '../entities/discovered_candidate.dart';
 import '../entities/provisioning_credentials.dart';
 
@@ -21,4 +22,13 @@ abstract interface class IBleProvisioningRepository {
 
   Future<void> stopScan();
 }
+
+/// Optional capability implemented by BLE repositories that can explicitly query
+/// a candidate device's verifiable NVS/radio configuration state (`0014` JSON).
+abstract interface class IBleConfigurationInspector {
+  Future<Result<DeviceStateInspection>> inspectCandidateConfiguration(
+    DiscoveredCandidate candidate,
+  );
+}
+
 

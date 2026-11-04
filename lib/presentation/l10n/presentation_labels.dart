@@ -1,4 +1,6 @@
+import '../../core/errors/app_failure.dart';
 import '../../domain/entities/platform_device.dart';
+import '../../domain/entities/provisioning_machine_state.dart';
 import '../../domain/ports/provisioning_strategy.dart';
 import 'app_strings.dart';
 
@@ -220,6 +222,60 @@ final class PresentationLabels {
     return cleaned;
   }
 
+  static String machineStateTitle(
+    ProvisioningMachineState state, {
+    AppLanguage language = AppLanguage.es,
+  }) {
+    final es = language == AppLanguage.es;
+    return switch (state) {
+      ProvisioningMachineState.idle =>
+        es ? 'Selecciona tu red Wi-Fi' : 'Select your Wi-Fi network',
+      ProvisioningMachineState.discovering =>
+        es ? 'Buscando dispositivos' : 'Searching for devices',
+      ProvisioningMachineState.deviceIdentified =>
+        es ? 'Dispositivo encontrado' : 'Device found',
+      ProvisioningMachineState.checkingConfiguration =>
+        es ? 'Preparando configuración' : 'Preparing setup',
+      ProvisioningMachineState.unconfigured ||
+      ProvisioningMachineState.quickPairing =>
+        es ? 'Selecciona tu red Wi-Fi' : 'Select your Wi-Fi network',
+      ProvisioningMachineState.configured ||
+      ProvisioningMachineState.methodSelection =>
+        es ? 'Dispositivo encontrado' : 'Device found',
+      ProvisioningMachineState.recoveryReconfiguration ||
+      ProvisioningMachineState.recoveryRequired =>
+        es ? 'Recuperación de conexión' : 'Connection recovery',
+      ProvisioningMachineState.provisioning =>
+        es ? 'Configurando dispositivo' : 'Configuring device',
+      ProvisioningMachineState.waitingForDevice ||
+      ProvisioningMachineState.verifyingConnection =>
+        es ? 'Conectando a la red' : 'Connecting to network',
+      ProvisioningMachineState.registering =>
+        es ? 'Finalizando configuración' : 'Finalizing setup',
+      ProvisioningMachineState.completed => es
+          ? 'Dispositivo agregado correctamente'
+          : 'Device added successfully',
+      ProvisioningMachineState.permissionRequired =>
+        es ? 'Permisos requeridos' : 'Permissions required',
+      ProvisioningMachineState.bluetoothDisabled =>
+        es ? 'Activa el Bluetooth' : 'Turn on Bluetooth',
+      ProvisioningMachineState.wifiDisabled =>
+        es ? 'Activa el Wi-Fi' : 'Turn on Wi-Fi',
+      ProvisioningMachineState.deviceNotFound =>
+        es ? 'No se encontraron dispositivos cercanos' : 'No nearby devices found',
+      ProvisioningMachineState.connectionLost =>
+        es ? 'Conexión interrumpida' : 'Connection lost',
+      ProvisioningMachineState.invalidCredentials ||
+      ProvisioningMachineState.provisioningTimeout ||
+      ProvisioningMachineState.deviceRejectedCredentials =>
+        es ? 'No se pudo conectar a la red' : 'Could not connect to network',
+      ProvisioningMachineState.backendRegistrationFailed =>
+        es ? 'Pendiente de finalizar registro' : 'Registration pending',
+      ProvisioningMachineState.cancelled =>
+        es ? 'Configuración cancelada' : 'Setup cancelled',
+    };
+  }
+
   /// Strips internal URLs, IP addresses, ports, protocol identifiers, and vendor names
   /// before displaying any error message to the end user.
   static String sanitizeUserFacingError(
@@ -232,6 +288,45 @@ final class PresentationLabels {
           ? 'Ocurrió un inconveniente temporal. Inténtalo nuevamente.'
           : 'A temporary issue occurred. Please try again.';
     }
+
+    if (rawError is BluetoothDisabledFailure) {
+      return es
+          ? 'El Bluetooth está desactivado. Actívalo para detectar y configurar tu dispositivo.'
+          : 'Bluetooth is turned off. Enable it to detect and set up your device.';
+    }
+    if (rawError is WifiDisabledFailure) {
+      return es
+          ? 'El Wi-Fi está desactivado. Actívalo para seleccionar tu red inalámbrica.'
+          : 'Wi-Fi is turned off. Enable it to select your wireless network.';
+    }
+    if (rawError is PermissionFailure) {
+      return es
+          ? 'Necesitamos permiso de Bluetooth y ubicación cercana para detectar dispositivos y redes Wi-Fi.'
+          : 'Bluetooth and nearby location permissions are required to detect devices and Wi-Fi networks.';
+    }
+    if (rawError is InvalidCredentialsFailure) {
+      final hint = rawError.recoveryHint;
+      final base = rawError.message;
+      return es
+          ? (hint != null && !base.contains(hint) ? '$base $hint' : base)
+          : 'Could not connect to the selected Wi-Fi network. Please check the password and try again.';
+    }
+    if (rawError is DeviceRejectedCredentialsFailure) {
+      return es
+          ? 'No se pudo conectar a la red. Revisa el nombre y contraseña de tu Wi-Fi e inténtalo nuevamente.'
+          : 'Could not apply network settings. Check your Wi-Fi name and password and try again.';
+    }
+    if (rawError is BackendRegistrationFailure) {
+      return es
+          ? 'El dispositivo ya recibió tu Wi-Fi, pero no pudimos finalizar el registro en línea. Verifica tu internet y pulsa Intentar nuevamente.'
+          : 'The device connected to Wi-Fi, but online registration could not finish. Check your internet and tap Try again.';
+    }
+    if (rawError is ConnectionLostFailure) {
+      return es
+          ? 'Se perdió la comunicación cercana con el dispositivo. Mantén el teléfono cerca e inténtalo nuevamente.'
+          : 'Nearby communication with the device was interrupted. Keep your phone close and try again.';
+    }
+
     final text = rawError.toString().trim();
     final lower = text.toLowerCase();
 

@@ -1,6 +1,7 @@
 import '../../core/result/result.dart';
 import '../entities/discovered_candidate.dart';
 import '../entities/platform_device.dart';
+import '../entities/wifi_network_entities.dart';
 
 export '../../core/errors/app_failure.dart' show AlreadyBoundFailure;
 
@@ -37,6 +38,9 @@ final class ProvisioningRequestContext {
     required this.method,
     this.wifiSsid = '',
     this.wifiPassword = '',
+    this.wifiSecurityType,
+    this.wifiBssid,
+    this.isHiddenWifi = false,
     this.customDeviceName,
     this.roomName,
     this.targetCandidate,
@@ -51,6 +55,9 @@ final class ProvisioningRequestContext {
   final ProvisioningMethodId method;
   final String wifiSsid;
   final String wifiPassword;
+  final WifiSecurityType? wifiSecurityType;
+  final String? wifiBssid;
+  final bool isHiddenWifi;
   final String? customDeviceName;
   final String? roomName;
   final DiscoveredCandidate? targetCandidate;

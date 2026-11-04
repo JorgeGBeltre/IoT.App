@@ -1,22 +1,168 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:multicast_dns/multicast_dns.dart';
 
 import '../../core/crypto/zeroconf_crypto.dart';
 import '../../core/errors/app_failure.dart';
 import '../../core/result/result.dart';
+import '../../domain/entities/device_configuration_state.dart';
+import '../../domain/entities/discovered_candidate.dart';
 import '../../domain/entities/switch_device.dart';
 import '../../domain/repositories/i_lan_switch_repository.dart';
+import '../../presentation/l10n/presentation_labels.dart';
+import '../wifi/native_wifi_scanner_adapter.dart';
 
-/// Implements mDNS local network discovery and encrypted LAN switch control.
+/// Implements mDNS (`_iot._tcp.local`) + UDP `:48899` (`IOT_DISCOVER`) local
+/// network discovery, broker configuration injection (`/zeroconf/config`), and
+/// encrypted LAN switch control.
 final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
-  MdnsZeroconfLanAdapter({http.Client? httpClient})
-      : _http = httpClient ?? http.Client();
+  MdnsZeroconfLanAdapter({
+    http.Client? httpClient,
+    IWifiScannerService? wifiScanner,
+  })  : _http = httpClient ?? http.Client(),
+        _wifiScanner = wifiScanner ?? NativeWifiScannerAdapter();
 
   static const String iotLanMdnsService = '_iot._tcp.local';
+  static const int udpDiscoveryPort = 48899;
 
   final http.Client _http;
+  final IWifiScannerService _wifiScanner;
+  final Map<String, DeviceStateInspection> _latestInspectionsById =
+      <String, DeviceStateInspection>{};
+
+  DeviceStateInspection? lastInspectionFor(String deviceId) =>
+      _latestInspectionsById[deviceId];
+
+  /// Fast UDP `:48899` `"IOT_DISCOVER"` broadcast probe so devices on routers
+  /// that block multicast mDNS (`224.0.0.251`) are still discovered with full
+  /// `config_state` metadata.
+  Future<List<DiscoveredCandidate>> probeUdpLanDevices({
+    Duration timeout = const Duration(milliseconds: 750),
+  }) async {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return const <DiscoveredCandidate>[];
+    }
+
+    final found = <String, DiscoveredCandidate>{};
+    RawDatagramSocket? socket;
+    try {
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      socket.broadcastEnabled = true;
+
+      final probeBytes = utf8.encode('IOT_DISCOVER');
+      socket.send(probeBytes, InternetAddress('255.255.255.255'), udpDiscoveryPort);
+
+      final env = await _wifiScanner.getEnvironment();
+      final localIp = env.currentIpv4;
+      if (localIp != null && localIp.contains('.')) {
+        final parts = localIp.split('.');
+        if (parts.length == 4) {
+          socket.send(
+            probeBytes,
+            InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'),
+            udpDiscoveryPort,
+          );
+        }
+      }
+
+      socket.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = socket?.receive();
+        if (dg == null || dg.data.isEmpty) return;
+        final map = _tryDecodeMap(utf8.decode(dg.data, allowMalformed: true));
+        if (map == null) return;
+        final id = (map['chip_id'] ?? map['device_id'] ?? map['deviceid'] ?? '')
+            .toString()
+            .trim();
+        if (id.isEmpty) return;
+        final ip = (map['ip']?.toString().trim().isNotEmpty == true)
+            ? map['ip'].toString().trim()
+            : dg.address.address;
+        final port = (map['port'] is num)
+            ? (map['port'] as num).toInt()
+            : int.tryParse('${map['port'] ?? 8081}') ?? 8081;
+        final model =
+            (map['device_type'] ?? map['model'] ?? 'Relay-Wifi').toString();
+        final inspection = DeviceStateInspection.fromPayloadMap(
+          map,
+          fallbackModel: model,
+        );
+        _latestInspectionsById[id] = inspection;
+        found[id] = DiscoveredCandidate(
+          id: id,
+          displayName: PresentationLabels.sanitizeCandidateName(model, id),
+          transport: CandidateTransport.mdnsLan,
+          ipAddress: ip,
+          port: port,
+          macOrBssid: map['mac']?.toString(),
+          model: model,
+          firmwareVersion: map['version']?.toString(),
+          inspection: inspection,
+        );
+      });
+
+      await Future<void>.delayed(timeout);
+    } catch (_) {
+    } finally {
+      try {
+        socket?.close();
+      } catch (_) {}
+    }
+
+    return found.values.toList(growable: false);
+  }
+
+  /// Injects cloud broker credentials (`mqtt_broker`, `mqtt_port`, `apikey`,
+  /// `devicekey`, `bind_token`) into a device already associated with the LAN
+  /// (e.g. immediately after SmartConfig Wi-Fi association or LAN adoption).
+  Future<Result<void>> pushBrokerConfigToLanDevice({
+    required String hostIp,
+    int port = 8081,
+    required String deviceId,
+    String currentDeviceKey = '',
+    String selfApiKey = '',
+    required Map<String, dynamic> configPayload,
+  }) async {
+    final target = SwitchDevice(
+      deviceId: deviceId,
+      name: deviceId,
+      hostIp: hostIp,
+      port: port,
+      deviceKey: currentDeviceKey,
+      selfApiKey: selfApiKey,
+      encryptedLan: currentDeviceKey.isNotEmpty,
+    );
+    final res = await _postZeroconf(
+      device: target,
+      endpoint: '/zeroconf/config',
+      innerPayload: configPayload,
+      timeout: const Duration(seconds: 6),
+    );
+    return res.fold(
+      onOk: (_) => const Ok(null),
+      onErr: (f) async {
+        // If fresh unprovisioned device had no prior deviceKey in NVS, retry plaintext once
+        if (currentDeviceKey.isNotEmpty) {
+          final plainTarget = target.copyWith(
+            deviceKey: '',
+            encryptedLan: false,
+          );
+          final retry = await _postZeroconf(
+            device: plainTarget,
+            endpoint: '/zeroconf/config',
+            innerPayload: configPayload,
+            timeout: const Duration(seconds: 6),
+          );
+          return retry.fold(onOk: (_) => const Ok(null), onErr: Err.new);
+        }
+        return Err(f);
+      },
+    );
+  }
 
   @override
   Future<Result<List<SwitchDevice>>> discoverMdnsSwitches({
@@ -26,92 +172,135 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     final client = MDnsClient();
     final discovered = <String, SwitchDevice>{};
 
+    await _wifiScanner.acquireMulticastLock();
+
     try {
-      await client.start();
+      // Run fast UDP :48899 probe in parallel with mDNS PTR lookup
+      final udpFuture = probeUdpLanDevices(
+        timeout: timeout < const Duration(milliseconds: 900)
+            ? timeout
+            : const Duration(milliseconds: 800),
+      );
 
-      await for (final PtrResourceRecord ptr in client
-          .lookup<PtrResourceRecord>(
-            ResourceRecordQuery.serverPointer(iotLanMdnsService),
-          )
-          .timeout(timeout, onTimeout: (sink) => sink.close())) {
-        String? hostIp;
-        var port = 8081;
-        final txtMap = <String, String>{};
+      try {
+        await client.start();
 
-        await for (final SrvResourceRecord srv in client.lookup<SrvResourceRecord>(
-          ResourceRecordQuery.service(ptr.domainName),
-        )) {
-          port = srv.port;
-          await for (final IPAddressResourceRecord ipRec
-              in client.lookup<IPAddressResourceRecord>(
-            ResourceRecordQuery.addressIPv4(srv.target),
+        await for (final PtrResourceRecord ptr in client
+            .lookup<PtrResourceRecord>(
+              ResourceRecordQuery.serverPointer(iotLanMdnsService),
+            )
+            .timeout(timeout, onTimeout: (sink) => sink.close())) {
+          String? hostIp;
+          var port = 8081;
+          final txtMap = <String, String>{};
+
+          await for (final SrvResourceRecord srv
+              in client.lookup<SrvResourceRecord>(
+            ResourceRecordQuery.service(ptr.domainName),
           )) {
-            hostIp = ipRec.address.address;
+            port = srv.port;
+            await for (final IPAddressResourceRecord ipRec
+                in client.lookup<IPAddressResourceRecord>(
+              ResourceRecordQuery.addressIPv4(srv.target),
+            )) {
+              hostIp = ipRec.address.address;
+              break;
+            }
             break;
           }
-          break;
-        }
 
-        await for (final TxtResourceRecord txt in client.lookup<TxtResourceRecord>(
-          ResourceRecordQuery.text(ptr.domainName),
-        )) {
-          for (final line in txt.text.split('\n')) {
-            final eq = line.indexOf('=');
-            if (eq > 0) {
-              txtMap[line.substring(0, eq).trim()] = line.substring(eq + 1).trim();
+          await for (final TxtResourceRecord txt
+              in client.lookup<TxtResourceRecord>(
+            ResourceRecordQuery.text(ptr.domainName),
+          )) {
+            for (final line in txt.text.split('\n')) {
+              final eq = line.indexOf('=');
+              if (eq > 0) {
+                txtMap[line.substring(0, eq).trim()] =
+                    line.substring(eq + 1).trim();
+              }
+            }
+            break;
+          }
+
+          if (hostIp == null || hostIp.isEmpty) continue;
+
+          final id = txtMap['id'] ?? _extractIdFromPtr(ptr.domainName);
+          if (id == null || id.isEmpty) continue;
+
+          final encrypted = txtMap['encrypt'] == 'true';
+          final seq = int.tryParse(txtMap['seq'] ?? '0') ?? 0;
+          final rawData =
+              '${txtMap['data1'] ?? ''}${txtMap['data2'] ?? ''}${txtMap['data3'] ?? ''}${txtMap['data4'] ?? ''}';
+          final knownKey = knownKeysByDeviceId[id] ?? '';
+
+          Map<String, dynamic>? stateJson;
+          if (rawData.isNotEmpty) {
+            if (encrypted && knownKey.isNotEmpty && txtMap['iv'] != null) {
+              final dec = ZeroconfCrypto.decryptZeroconfPayload(
+                deviceKey: knownKey,
+                ivBase64: txtMap['iv']!,
+                dataBase64: rawData,
+              );
+              if (dec case Ok(:final value)) {
+                stateJson = _tryDecodeMap(value);
+              }
+            } else if (!encrypted) {
+              stateJson = _tryDecodeMap(rawData);
             }
           }
-          break;
-        }
 
-        if (hostIp == null || hostIp.isEmpty) continue;
-
-        final id = txtMap['id'] ?? _extractIdFromPtr(ptr.domainName);
-        if (id == null || id.isEmpty) continue;
-
-        final encrypted = txtMap['encrypt'] == 'true';
-        final seq = int.tryParse(txtMap['seq'] ?? '0') ?? 0;
-        final rawData =
-            '${txtMap['data1'] ?? ''}${txtMap['data2'] ?? ''}${txtMap['data3'] ?? ''}${txtMap['data4'] ?? ''}';
-        final knownKey = knownKeysByDeviceId[id] ?? '';
-
-        Map<String, dynamic>? stateJson;
-        if (rawData.isNotEmpty) {
-          if (encrypted && knownKey.isNotEmpty && txtMap['iv'] != null) {
-            final dec = ZeroconfCrypto.decryptZeroconfPayload(
-              deviceKey: knownKey,
-              ivBase64: txtMap['iv']!,
-              dataBase64: rawData,
+          if (stateJson != null) {
+            _latestInspectionsById[id] = DeviceStateInspection.fromPayloadMap(
+              stateJson,
+              fallbackModel: txtMap['type'] ?? 'Relay-Wifi',
             );
-            if (dec case Ok(:final value)) {
-              stateJson = _tryDecodeMap(value);
-            }
-          } else if (!encrypted) {
-            stateJson = _tryDecodeMap(rawData);
           }
+
+          final baseDevice = SwitchDevice(
+            deviceId: id,
+            name: 'Switch ${id.substring(id.length >= 4 ? id.length - 4 : 0)}',
+            hostIp: hostIp,
+            port: port,
+            model: txtMap['type'] ?? 'Smart Switch',
+            deviceKey: knownKey,
+            encryptedLan: encrypted,
+            sequence: seq,
+            onlineLan: true,
+          );
+
+          discovered[id] = stateJson != null
+              ? _applyInfoJson(baseDevice, stateJson)
+              : baseDevice;
         }
+      } catch (e) {
+        final udpCandidates = await udpFuture;
+        if (udpCandidates.isEmpty && discovered.isEmpty) {
+          return Err(TransportFailure('mDNS LAN discovery error: $e'));
+        }
+      }
 
-        final baseDevice = SwitchDevice(
-          deviceId: id,
-          name: 'Switch ${id.substring(id.length >= 4 ? id.length - 4 : 0)}',
-          hostIp: hostIp,
-          port: port,
-          deviceKey: knownKey,
-          encryptedLan: encrypted,
-          sequence: seq,
-          onlineLan: true,
+      final udpCandidates = await udpFuture;
+      for (final c in udpCandidates) {
+        discovered.putIfAbsent(
+          c.id,
+          () => SwitchDevice(
+            deviceId: c.id,
+            name: c.displayName,
+            hostIp: c.ipAddress ?? '',
+            port: c.port ?? 8081,
+            model: c.model ?? 'Relay-Wifi',
+            firmwareVersion: c.firmwareVersion ?? '0.0.8',
+            deviceKey: knownKeysByDeviceId[c.id] ?? '',
+            onlineLan: true,
+          ),
         );
-
-        discovered[id] = stateJson != null
-            ? _applyInfoJson(baseDevice, stateJson)
-            : baseDevice;
       }
 
       return Ok(discovered.values.toList());
-    } catch (e) {
-      return Err(TransportFailure('mDNS LAN discovery error: $e'));
     } finally {
       client.stop();
+      await _wifiScanner.releaseMulticastLock();
     }
   }
 
@@ -125,7 +314,13 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
 
     return infoRes.fold(
       onOk: (dataMap) {
-        final updated = _applyInfoJson(device.copyWith(onlineLan: true), dataMap);
+        _latestInspectionsById[device.deviceId] =
+            DeviceStateInspection.fromPayloadMap(
+          dataMap,
+          fallbackModel: device.model,
+        );
+        final updated =
+            _applyInfoJson(device.copyWith(onlineLan: true), dataMap);
         return Ok(updated);
       },
       onErr: Err.new,
@@ -284,13 +479,16 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
   }) async {
     if (device.hostIp.trim().isEmpty) {
       return const Err(
-        TransportFailure('Switch LAN IP address is unknown — run LAN discovery first.'),
+        TransportFailure(
+          'Switch LAN IP address is unknown — run LAN discovery first.',
+        ),
       );
     }
 
     final sequenceStr = DateTime.now().millisecondsSinceEpoch.toString();
     final innerJsonStr = jsonEncode(innerPayload);
-    final useEncryption = device.hasDeviceKey && (device.encryptedLan || device.hasDeviceKey);
+    final useEncryption =
+        device.hasDeviceKey && (device.encryptedLan || device.hasDeviceKey);
 
     Map<String, dynamic> requestEnvelope;
     if (useEncryption) {
@@ -349,7 +547,9 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
 
       final respMap = _tryDecodeMap(response.body);
       if (respMap == null) {
-        return const Err(TransportFailure('Malformed JSON response from switch.'));
+        return const Err(
+          TransportFailure('Malformed JSON response from switch.'),
+        );
       }
 
       final errCode = respMap['error'];
@@ -450,7 +650,6 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     if (v is num) return v.toDouble();
     final parsed = double.tryParse(v.toString());
     if (parsed == null) return 0.0;
-    // Some UIID 32 firmwares scale CSE7766 integers by 100 (e.g. "22050" -> 220.50 V)
     return parsed > 1000 ? parsed / 100.0 : parsed;
   }
 
@@ -471,12 +670,12 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     }
   }
 
-  /// Restricts local `:8081/zeroconf/*` HTTP calls strictly to RFC1918 private
-  /// LAN IPv4 addresses, link-local `169.254.*`, loopback, or `.local` mDNS names.
   static bool _isPrivateLanHost(String rawHost) {
     final host = rawHost.trim().toLowerCase();
     if (host.isEmpty) return false;
-    if (host == 'localhost' || host.endsWith('.local') || host.endsWith('.local.')) {
+    if (host == 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.local.')) {
       return true;
     }
     final parts = host.split('.');

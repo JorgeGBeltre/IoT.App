@@ -20,7 +20,9 @@ import 'infrastructure/provisioning/provisioning_manager.dart';
 import 'infrastructure/realtime/fleet_signalr_service.dart';
 import 'infrastructure/smartconfig/esptouch_airkiss_udp_adapter.dart';
 import 'infrastructure/softap/compatible_softap_http_adapter.dart';
+import 'infrastructure/storage/saved_wifi_credential_store.dart';
 import 'infrastructure/storage/secure_device_vault_adapter.dart';
+import 'infrastructure/wifi/native_wifi_scanner_adapter.dart';
 import 'presentation/l10n/app_strings.dart';
 import 'presentation/screens/dashboard_screen.dart';
 import 'presentation/screens/splash_gate_screen.dart';
@@ -30,12 +32,14 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Composition Root (Infrastructure -> Use Cases -> Controllers -> Presentation)
+  final wifiScanner = NativeWifiScannerAdapter();
+  final wifiCredentialStore = SavedWifiCredentialStore();
   final bleRepo = BleGattProvisioningAdapter();
-  final smartConfigRepo = EspTouchAirKissUdpAdapter();
-  final softApRepo = CompatibleSoftApHttpAdapter();
+  final smartConfigRepo = EspTouchAirKissUdpAdapter(wifiScanner: wifiScanner);
+  final softApRepo = CompatibleSoftApHttpAdapter(wifiScanner: wifiScanner);
   final acousticRepo = FskSoundWaveAdapter();
   final qrNfcRepo = QrNfcMatterParserAdapter();
-  final lanRepo = MdnsZeroconfLanAdapter();
+  final lanRepo = MdnsZeroconfLanAdapter(wifiScanner: wifiScanner);
   final vaultRepo = SecureDeviceVaultAdapter();
   final sessionStorage = SecureSessionStorageAdapter();
 
@@ -94,6 +98,8 @@ void main() {
   );
   final provisioningManager = ProvisioningManager(
     apiClient: apiClient,
+    wifiScanner: wifiScanner,
+    credentialStore: wifiCredentialStore,
     strategies: <IProvisioningStrategy>[
       BleProvisioningStrategy(bleRepo),
       SoftApProvisioningStrategy(softApRepo),

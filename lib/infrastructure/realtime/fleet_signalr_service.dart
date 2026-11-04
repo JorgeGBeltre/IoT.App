@@ -150,6 +150,7 @@ final class FleetSignalRService {
 
       final channel = _channelFactory(wsUri);
       _channel = channel;
+      await channel.ready;
 
       _wsSub = channel.stream.listen(
         _handleIncomingFrameChunk,

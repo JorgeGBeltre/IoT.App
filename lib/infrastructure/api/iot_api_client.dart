@@ -856,6 +856,11 @@ final class IotApiClient {
             lower.contains('already')) {
           return Err(AlreadyBoundFailure(msg));
         }
+        if (res.statusCode >= 500 ||
+            res.statusCode == 408 ||
+            res.statusCode == 429) {
+          return Err(TransportFailure(msg));
+        }
         return Err(ValidationFailure(msg));
       }
 

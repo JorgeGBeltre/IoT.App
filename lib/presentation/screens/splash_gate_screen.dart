@@ -65,6 +65,10 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
         session != null) {
       if (_boundToken != session.token) {
         _boundToken = session.token;
+        widget.provisioningManager.bindAccountSession(
+          tenantId: session.tenantId,
+          userId: session.userId,
+        );
         widget.platformFleetController.bindSession(
           session,
           serverOrigin: widget.authController.serverOrigin,
@@ -73,6 +77,7 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
       }
     } else if (_boundToken != null) {
       _boundToken = null;
+      widget.provisioningManager.unbindAccountSession();
       widget.platformFleetController.unbindSession();
     }
   }

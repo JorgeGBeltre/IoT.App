@@ -11,21 +11,30 @@ import '../../core/result/result.dart';
 import '../../domain/entities/discovered_candidate.dart';
 import '../../domain/entities/provisioning_credentials.dart';
 import '../../domain/repositories/i_smartconfig_repository.dart';
+import '../../presentation/l10n/presentation_labels.dart';
+import '../wifi/native_wifi_scanner_adapter.dart';
 
 /// Pure-Dart implementation of Espressif ESP-Touch v0.3.4.6 and AirKiss
 /// SmartConfig compatible with `WiFi.beginSmartConfig()` on ESP32 & ESP8266.
+/// Acquires native `MulticastLock` on Android and parses both enriched JSON ACKs
+/// (`chip_id`, `ip`, `port: 8081`) and legacy 11-byte binary ESP-Touch ACKs on UDP `:18266`.
 final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
+  EspTouchAirKissUdpAdapter({IWifiScannerService? wifiScanner})
+      : _wifiScanner = wifiScanner ?? NativeWifiScannerAdapter();
+
   static const int espTouchTargetPort = 7001;
   static const int espTouchAckListenPort = 18266;
   static const int airKissTargetPort = 10000;
   static const int extraLengthOffset = 40;
 
+  final IWifiScannerService _wifiScanner;
   bool _running = false;
   RawDatagramSocket? _txSocket;
   RawDatagramSocket? _ackSocket;
 
   /// ESP-Touch v0.3.4.6 Guide Code UDP payload lengths `[515, 514, 513, 512]`.
-  static List<int> buildEspTouchGuideLengths() => const <int>[515, 514, 513, 512];
+  static List<int> buildEspTouchGuideLengths() =>
+      const <int>[515, 514, 513, 512];
 
   /// Builds the exact ESP-Touch v0.3.4.6 Datum Code UDP payload lengths
   /// (`each datum byte -> three 9-bit length values + 40 offset`).
@@ -86,7 +95,6 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
       lengths.add(extraLengthOffset + ((crcLow << 4) | low));
     }
 
-    // Interleave BSSID bytes every 4 datum entries per Esptouch DatumCode.java
     var bssidIdx = 0;
     for (var i = 0; i < dataBytes.length; i++) {
       if (i % 4 == 0 && bssidIdx < bssid.length) {
@@ -117,25 +125,23 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
     final pwdLenCrc = ProvisioningCrc.airKissCrc8(<int>[pwdBytes.length]);
 
     final frames = <int>[
-      // Magic Code (4 nibbles)
       0x000 | ((totalLen >> 4) & 0x0F),
       0x010 | (totalLen & 0x0F),
       0x020 | ((ssidCrc >> 4) & 0x0F),
       0x030 | (ssidCrc & 0x0F),
-      // Prefix Code (4 nibbles)
       0x040 | ((pwdBytes.length >> 4) & 0x0F),
       0x050 | (pwdBytes.length & 0x0F),
       0x060 | ((pwdLenCrc >> 4) & 0x0F),
       0x070 | (pwdLenCrc & 0x0F),
     ];
 
-    // Sequence records (up to 4 bytes per sequence block)
     final seqCount = (payload.length + 3) ~/ 4;
     for (var seq = 0; seq < seqCount; seq++) {
       final start = seq * 4;
       final end = (start + 4 <= payload.length) ? start + 4 : payload.length;
       final chunk = payload.sublist(start, end);
-      final seqCrc = ProvisioningCrc.airKissCrc8(<int>[seq & 0x7F, ...chunk]) & 0x7F;
+      final seqCrc =
+          ProvisioningCrc.airKissCrc8(<int>[seq & 0x7F, ...chunk]) & 0x7F;
       frames.add(0x080 | seqCrc);
       frames.add(0x080 | (seq & 0x7F));
       for (final b in chunk) {
@@ -149,6 +155,15 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
   Future<Result<({String? ssid, String? bssid, String? localIpv4})>>
       readActiveWifiContext() async {
     try {
+      final env = await _wifiScanner.getEnvironment();
+      if (env.currentSsid != null || env.currentIpv4 != null) {
+        return Ok((
+          ssid: env.currentSsid,
+          bssid: env.currentBssid,
+          localIpv4: env.currentIpv4,
+        ));
+      }
+
       final info = NetworkInfo();
       var rawSsid = await info.getWifiName();
       if (rawSsid != null &&
@@ -161,8 +176,83 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
       final ipv4 = await info.getWifiIP();
       return Ok((ssid: rawSsid, bssid: bssid, localIpv4: ipv4));
     } catch (e) {
-      return Err(TransportFailure('Unable to inspect active Wi-Fi interface: $e'));
+      return Err(
+        TransportFailure('No fue posible inspeccionar la interfaz Wi-Fi activa: $e'),
+      );
     }
+  }
+
+  /// Parses an incoming UDP `:18266` SmartConfig confirmation datagram (either
+  /// JSON `{"ack":"smartconfig_connected","chip_id":"...","ip":"..."}` or
+  /// 11-byte binary ESP-Touch v0.3.4.6 `[expectOneByte, bssid[0..5], ip[0..3]]`).
+  static DiscoveredCandidate? parseAckDatagram(
+    Uint8List data, {
+    required int expectedFirstByte,
+    String? senderAddress,
+  }) {
+    if (data.isEmpty) return null;
+
+    // 1. Enriched JSON ACK emitted by `Relay_Wifi_Esp32` & compatible firmwares
+    if (data[0] == 0x7B /* '{' */) {
+      try {
+        final decoded = jsonDecode(utf8.decode(data, allowMalformed: true));
+        if (decoded is Map) {
+          final m = decoded.map((k, v) => MapEntry(k.toString(), v));
+          final id = (m['chip_id'] ?? m['device_id'] ?? m['deviceid'] ?? '')
+              .toString()
+              .trim();
+          if (id.isNotEmpty) {
+            final ip = (m['ip']?.toString().trim().isNotEmpty == true)
+                ? m['ip'].toString().trim()
+                : senderAddress;
+            final port = (m['port'] is num)
+                ? (m['port'] as num).toInt()
+                : int.tryParse('${m['port'] ?? 8081}') ?? 8081;
+            final model =
+                (m['device_type'] ?? m['model'] ?? 'Relay-Wifi').toString();
+            return DiscoveredCandidate(
+              id: id,
+              displayName: PresentationLabels.sanitizeCandidateName(
+                model,
+                id,
+              ),
+              transport: CandidateTransport.smartConfigAck,
+              macOrBssid: m['mac']?.toString(),
+              ipAddress: ip,
+              port: port,
+              model: model,
+              firmwareVersion: m['version']?.toString(),
+            );
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Standard 11-byte binary ESP-Touch ACK (`[expectOneByte, mac[0..5], ip[0..3]]`)
+    if (data.length >= 11 && data[0] == expectedFirstByte) {
+      final macBytes = data.sublist(1, 7);
+      final macHex = macBytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+          .join(':');
+      final canonicalMacId = macBytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
+          .join();
+      final devIp = '${data[7]}.${data[8]}.${data[9]}.${data[10]}';
+      return DiscoveredCandidate(
+        id: canonicalMacId,
+        displayName: PresentationLabels.sanitizeCandidateName(
+          'Interruptor',
+          canonicalMacId,
+        ),
+        transport: CandidateTransport.smartConfigAck,
+        macOrBssid: macHex,
+        ipAddress: devIp,
+        port: 8081,
+        model: 'Smart Switch',
+      );
+    }
+
+    return null;
   }
 
   @override
@@ -173,6 +263,8 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
   }) async {
     await stopSmartConfig();
     _running = true;
+
+    await _wifiScanner.acquireMulticastLock();
 
     final ssidBytes = utf8.encode(credentials.ssid);
     final pwdBytes = utf8.encode(credentials.password);
@@ -207,34 +299,20 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
       _ackSocket!.listen((event) {
         if (event != RawSocketEvent.read) return;
         final dg = _ackSocket?.receive();
-        if (dg == null) return;
-        final data = dg.data;
-        // ESP-Touch v0.3.4.6 11-byte ACK: [expectOneByte, bssid[0..5], ip[0..3]]
-        if (data.length >= 11 && data[0] == expectedFirstByte) {
-          final macHex = data
-              .sublist(1, 7)
-              .map((b) => b.toRadixString(16).padLeft(2, '0'))
-              .join(':');
-          final devIp = '${data[7]}.${data[8]}.${data[9]}.${data[10]}';
-          final shortId = data
-              .sublist(3, 7)
-              .map((b) => b.toRadixString(16).padLeft(2, '0'))
-              .join();
-          if (!ackCompleter.isCompleted) {
-            ackCompleter.complete(
-              DiscoveredCandidate(
-                id: '10$shortId',
-                displayName: 'SmartConfig Switch ($devIp)',
-                transport: CandidateTransport.smartConfigAck,
-                macOrBssid: macHex,
-                ipAddress: devIp,
-              ),
-            );
-          }
+        if (dg == null || ackCompleter.isCompleted) return;
+        final parsed = parseAckDatagram(
+          dg.data,
+          expectedFirstByte: expectedFirstByte,
+          senderAddress: dg.address.address,
+        );
+        if (parsed != null && !ackCompleter.isCompleted) {
+          ackCompleter.complete(parsed);
         }
       });
 
       final broadcastAddr = InternetAddress('255.255.255.255');
+      final subnetBroadcastAddr =
+          InternetAddress('${ipv4Bytes[0]}.${ipv4Bytes[1]}.${ipv4Bytes[2]}.255');
       final deadline = DateTime.now().add(timeout);
       var mcastIndex = 1;
 
@@ -242,22 +320,26 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
           !ackCompleter.isCompleted &&
           DateTime.now().isBefore(deadline)) {
         // 1. Guide Code burst
-        for (var r = 0; r < 12 && _running && !ackCompleter.isCompleted; r++) {
+        for (var r = 0; r < 10 && _running && !ackCompleter.isCompleted; r++) {
           for (final len in guideLengths) {
-            _txSocket?.send(Uint8List(len), broadcastAddr, espTouchTargetPort);
-            await Future<void>.delayed(const Duration(milliseconds: 8));
+            final pkt = Uint8List(len);
+            _txSocket?.send(pkt, broadcastAddr, espTouchTargetPort);
+            _txSocket?.send(pkt, subnetBroadcastAddr, espTouchTargetPort);
+            await Future<void>.delayed(const Duration(milliseconds: 7));
           }
         }
 
-        // 2. Datum Code burst (broadcast + multicast 234.x.x.x)
+        // 2. Datum Code burst (broadcast + subnet broadcast + multicast 234.x.x.x)
         for (var r = 0; r < 3 && _running && !ackCompleter.isCompleted; r++) {
           for (final len in datumLengths) {
             final mcastAddr = InternetAddress(
               '234.$mcastIndex.$mcastIndex.$mcastIndex',
             );
             mcastIndex = (mcastIndex % 100) + 1;
-            _txSocket?.send(Uint8List(len), broadcastAddr, espTouchTargetPort);
-            _txSocket?.send(Uint8List(len), mcastAddr, espTouchTargetPort);
+            final pkt = Uint8List(len);
+            _txSocket?.send(pkt, broadcastAddr, espTouchTargetPort);
+            _txSocket?.send(pkt, subnetBroadcastAddr, espTouchTargetPort);
+            _txSocket?.send(pkt, mcastAddr, espTouchTargetPort);
             await Future<void>.delayed(const Duration(milliseconds: 6));
           }
         }
@@ -265,7 +347,9 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
         // 3. Interleaved AirKiss burst
         for (final len in airKissLengths) {
           if (!_running || ackCompleter.isCompleted) break;
-          _txSocket?.send(Uint8List(len), broadcastAddr, airKissTargetPort);
+          final pkt = Uint8List(len);
+          _txSocket?.send(pkt, broadcastAddr, airKissTargetPort);
+          _txSocket?.send(pkt, subnetBroadcastAddr, airKissTargetPort);
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
       }
@@ -278,11 +362,17 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
 
       await stopSmartConfig();
       return const Err(
-        TimeoutFailure('No ESP-Touch / AirKiss ACK received on UDP :18266.'),
+        TimeoutFailure(
+          'El dispositivo no confirmó la recepción inalámbrica a tiempo.',
+          recoveryHint:
+              'Verifica que tu teléfono esté conectado a una red Wi-Fi de 2.4 GHz o usa Emparejamiento rápido.',
+        ),
       );
     } catch (e) {
       await stopSmartConfig();
-      return Err(TransportFailure('SmartConfig UDP error: $e'));
+      return Err(
+        TransportFailure('Error durante la difusión inalámbrica en red: $e'),
+      );
     }
   }
 
@@ -297,6 +387,7 @@ final class EspTouchAirKissUdpAdapter implements ISmartConfigRepository {
     } catch (_) {}
     _txSocket = null;
     _ackSocket = null;
+    await _wifiScanner.releaseMulticastLock();
   }
 
   static List<int>? _parseIpv4(String? ip) {

@@ -1,17 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/errors/app_failure.dart';
 import '../../core/result/result.dart';
+import '../../domain/entities/device_configuration_state.dart';
 import '../../domain/entities/discovered_candidate.dart';
 import '../../domain/entities/provisioning_credentials.dart';
 import '../../domain/repositories/i_ble_provisioning_repository.dart';
 import '../../presentation/l10n/presentation_labels.dart';
 
-final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
+final class BleGattProvisioningAdapter
+    implements IBleProvisioningRepository, IBleConfigurationInspector {
   /// Standardized BLE Schema A (`Relay_Wifi_Esp32`, `GPS-ESP32`, `GLP_Presure`)
   static const String schemaAServiceUuid =
       '12345678-1234-1234-1234-123456789abc';
@@ -98,6 +103,24 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
         statuses[Permission.bluetoothConnect]?.isGranted != false;
   }
 
+  Future<bool> _isBluetoothRadioOn() async {
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return true;
+    }
+    try {
+      final state = await FlutterBluePlus.adapterState.first.timeout(
+        const Duration(milliseconds: 1200),
+        onTimeout: () => BluetoothAdapterState.on,
+      );
+      return state != BluetoothAdapterState.off &&
+          state != BluetoothAdapterState.turningOff;
+    } on MissingPluginException {
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
   @override
   Future<Result<List<DiscoveredCandidate>>> scanProvisionableDevices({
     Duration timeout = const Duration(seconds: 6),
@@ -108,11 +131,22 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
         return const Err(
           PermissionFailure(
             'Permisos de Bluetooth y cercanía requeridos para buscar dispositivos.',
+            recoveryHint:
+                'Activa los permisos de dispositivos cercanos y ubicación en Ajustes.',
           ),
         );
       }
 
-      _deviceHandles.clear();
+      if (!await _isBluetoothRadioOn()) {
+        return const Err(
+          BluetoothDisabledFailure(
+            'El Bluetooth está desactivado en tu teléfono.',
+            recoveryHint:
+                'Activa Bluetooth para detectar y configurar dispositivos cercanos.',
+          ),
+        );
+      }
+
       final found = <String, DiscoveredCandidate>{};
 
       final sub = FlutterBluePlus.onScanResults.listen((results) {
@@ -138,6 +172,12 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
           final extractedId = _extractDeviceIdFromName(advName) ?? remoteId;
           final commercialName =
               PresentationLabels.sanitizeCandidateName(advName, extractedId);
+          final inferredModel =
+              inferModelFromAdvertisement(advName, serviceUuids);
+          final advInspection = extractInspectionFromManufacturerData(
+            r.advertisementData.manufacturerData,
+            model: inferredModel,
+          );
 
           found[remoteId] = DiscoveredCandidate(
             id: extractedId,
@@ -146,20 +186,194 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
             rssi: r.rssi,
             serviceUuid: serviceUuids.isNotEmpty ? serviceUuids.first : null,
             macOrBssid: remoteId,
-            model: inferModelFromAdvertisement(advName, serviceUuids),
+            model: inferredModel,
+            inspection: advInspection ?? found[remoteId]?.inspection,
           );
         }
       });
 
       await FlutterBluePlus.startScan(timeout: timeout);
-      await Future<void>.delayed(timeout + const Duration(milliseconds: 250));
+
+      // Early exit once nearby candidates are discovered (after a 1.4s settle window)
+      final startedAt = DateTime.now();
+      while (DateTime.now().difference(startedAt) < timeout) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        final elapsed = DateTime.now().difference(startedAt);
+        if (found.isNotEmpty &&
+            elapsed >= const Duration(milliseconds: 1400)) {
+          break;
+        }
+      }
+
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (_) {}
       await sub.cancel();
 
       final sorted = found.values.toList()
         ..sort((a, b) => (b.rssi ?? -100).compareTo(a.rssi ?? -100));
       return Ok(sorted);
     } catch (e) {
+      final lower = e.toString().toLowerCase();
+      if (lower.contains('bluetooth must be turned on') ||
+          lower.contains('adapter is off') ||
+          lower.contains('bluetooth_off')) {
+        return const Err(
+          BluetoothDisabledFailure(
+            'El Bluetooth está desactivado en tu teléfono.',
+            recoveryHint: 'Activa Bluetooth e inténtalo nuevamente.',
+          ),
+        );
+      }
       return Err(TransportFailure('No se pudo escanear por Bluetooth: $e'));
+    }
+  }
+
+  /// Parses BLE Manufacturer Data (`0xFFFF` -> `'V', 'S', stateCode`) emitted by firmware.
+  static DeviceStateInspection? extractInspectionFromManufacturerData(
+    Map<int, List<int>> manufacturerData, {
+    String? model,
+  }) {
+    for (final entry in manufacturerData.entries) {
+      final bytes = entry.value;
+      if (entry.key == 0xFFFF &&
+          bytes.length >= 3 &&
+          bytes[0] == 0x56 &&
+          bytes[1] == 0x53) {
+        return DeviceStateInspection.fromBleManufacturerStateByte(
+          bytes[2],
+          model: model,
+        );
+      }
+      if (bytes.length >= 5 &&
+          bytes[0] == 0xFF &&
+          bytes[1] == 0xFF &&
+          bytes[2] == 0x56 &&
+          bytes[3] == 0x53) {
+        return DeviceStateInspection.fromBleManufacturerStateByte(
+          bytes[4],
+          model: model,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<Result<DeviceStateInspection>> inspectCandidateConfiguration(
+    DiscoveredCandidate candidate,
+  ) async {
+    final handle = _deviceHandles[candidate.macOrBssid ?? ''];
+    if (handle == null) {
+      if (candidate.inspection != null) {
+        return Ok(candidate.inspection!);
+      }
+      return const Err(
+        ConnectionLostFailure(
+          'No se encontró el enlace cercano del dispositivo.',
+          recoveryHint: 'Acerca tu teléfono al dispositivo y actualiza la búsqueda.',
+        ),
+      );
+    }
+
+    try {
+      await _connectWithRetry(handle);
+      try {
+        await handle.requestMtu(512);
+      } catch (_) {}
+
+      final services = await handle.discoverServices();
+      BluetoothCharacteristic? infoChar;
+      for (final svc in services) {
+        final svcId = svc.uuid.str128.toLowerCase();
+        if (svcId == schemaAServiceUuid) {
+          for (final ch in svc.characteristics) {
+            if (ch.uuid.str128.toLowerCase() == schemaABulkJsonCharUuid &&
+                ch.properties.read) {
+              infoChar = ch;
+              break;
+            }
+          }
+        } else if (svcId == schemaBServiceUuid) {
+          for (final ch in svc.characteristics) {
+            if (ch.uuid.str128.toLowerCase() == schemaBCharTxUuid &&
+                ch.properties.read) {
+              infoChar = ch;
+              break;
+            }
+          }
+        }
+      }
+
+      if (infoChar == null) {
+        await handle.disconnect();
+        if (candidate.inspection != null) {
+          return Ok(candidate.inspection!);
+        }
+        return Ok(
+          DeviceStateInspection(
+            status: DeviceConfigurationStatus.unknown,
+            inProvisioningMode: true,
+            compatibleMethods: DeviceStateInspection.resolveCompatibleMethods(
+              model: candidate.model,
+            ),
+          ),
+        );
+      }
+
+      final rawBytes = await infoChar.read();
+      await handle.disconnect();
+
+      if (rawBytes.isNotEmpty) {
+        final parsed =
+            _tryParseJsonMap(utf8.decode(rawBytes, allowMalformed: true));
+        if (parsed != null) {
+          return Ok(
+            DeviceStateInspection.fromPayloadMap(
+              parsed,
+              fallbackModel: candidate.model,
+            ),
+          );
+        }
+      }
+
+      if (candidate.inspection != null) {
+        return Ok(candidate.inspection!);
+      }
+      return Ok(
+        DeviceStateInspection(
+          status: DeviceConfigurationStatus.unknown,
+          inProvisioningMode: true,
+          compatibleMethods: DeviceStateInspection.resolveCompatibleMethods(
+            model: candidate.model,
+          ),
+        ),
+      );
+    } catch (e) {
+      try {
+        await handle.disconnect();
+      } catch (_) {}
+      if (candidate.inspection != null) {
+        return Ok(candidate.inspection!);
+      }
+      return Err(
+        ConnectionLostFailure(
+          'Se perdió la comunicación con el dispositivo al consultar su estado: $e',
+          recoveryHint: 'Acerca tu teléfono al dispositivo e inténtalo nuevamente.',
+        ),
+      );
+    }
+  }
+
+  Future<void> _connectWithRetry(BluetoothDevice handle) async {
+    try {
+      await handle.connect(timeout: const Duration(seconds: 10));
+    } catch (_) {
+      try {
+        await handle.disconnect();
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      await handle.connect(timeout: const Duration(seconds: 10));
     }
   }
 
@@ -175,22 +389,36 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
   }
 
   /// Extended BLE provisioning supporting Schema A (bulk JSON + individual characteristics),
-  /// Schema B (`RX`/`TX` notify ACK), `0xFFF0`, and `0xBBB0` / `0xFE07`.
+  /// Schema B (`RX`/`TX` notify ACK), `0xFFF0`, and `0xBBB0` / `0xFE07`,
+  /// awaiting live Wi-Fi association confirmation (`wifi_connected` / `OK` vs `auth_failed`).
   Future<Result<DiscoveredCandidate>> provisionOverBleWithCustomPayload({
     required DiscoveredCandidate candidate,
     required ProvisioningCredentials credentials,
     String? prebuiltSchemaAJson,
     String? prebuiltSchemaBJson,
+    VoidCallback? onDeviceConnectingWifi,
   }) async {
+    if (!await _isBluetoothRadioOn()) {
+      return const Err(
+        BluetoothDisabledFailure(
+          'El Bluetooth se desactivó antes de enviar la configuración.',
+          recoveryHint: 'Activa Bluetooth e inténtalo nuevamente.',
+        ),
+      );
+    }
+
     final handle = _deviceHandles[candidate.macOrBssid ?? ''];
     if (handle == null) {
       return const Err(
-        TransportFailure('La sesión del dispositivo expiró. Vuelve a buscar.'),
+        ConnectionLostFailure(
+          'La sesión del dispositivo expiró. Vuelve a buscar.',
+          recoveryHint: 'Pulsa actualizar para volver a detectar el dispositivo.',
+        ),
       );
     }
 
     try {
-      await handle.connect(timeout: const Duration(seconds: 10));
+      await _connectWithRetry(handle);
       var negotiatedMtu = 23;
       try {
         negotiatedMtu = await handle.requestMtu(512);
@@ -203,6 +431,7 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
       final services = await handle.discoverServices();
       BluetoothCharacteristic? bulkWriteChar;
       BluetoothCharacteristic? txChar;
+      BluetoothCharacteristic? saveNotifyChar;
       var isSchemaA = false;
       final schemaAChars = <String, BluetoothCharacteristic>{};
 
@@ -215,6 +444,8 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
             schemaAChars[chId] = ch;
             if (chId == schemaABulkJsonCharUuid) {
               bulkWriteChar = ch;
+            } else if (chId == schemaASaveCharUuid && ch.properties.notify) {
+              saveNotifyChar = ch;
             }
           }
         } else if (svcId == schemaBServiceUuid ||
@@ -250,6 +481,7 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
       String? resolvedModel = candidate.model;
       String? resolvedFw = candidate.firmwareVersion;
       String? resolvedMac = candidate.macOrBssid;
+      DeviceStateInspection? resolvedInspection = candidate.inspection;
 
       final identityReadChar = (isSchemaA &&
               bulkWriteChar != null &&
@@ -261,8 +493,9 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
         try {
           final rawIdentity = await identityReadChar.read();
           if (rawIdentity.isNotEmpty) {
-            final parsed =
-                _tryParseJsonMap(utf8.decode(rawIdentity, allowMalformed: true));
+            final parsed = _tryParseJsonMap(
+              utf8.decode(rawIdentity, allowMalformed: true),
+            );
             if (parsed != null) {
               final idVal = (parsed['device_id'] ??
                       parsed['chip_id'] ??
@@ -288,31 +521,54 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
               if (macVal != null && macVal.isNotEmpty) {
                 resolvedMac = macVal;
               }
+              resolvedInspection = DeviceStateInspection.fromPayloadMap(
+                parsed,
+                fallbackModel: resolvedModel,
+              );
             }
           }
         } catch (_) {
-          // Optional read before write.
+          // Optional identity/state read before write.
         }
       }
 
       final notifyChar = txChar ??
           ((bulkWriteChar != null && bulkWriteChar.properties.notify)
               ? bulkWriteChar
-              : null);
+              : saveNotifyChar);
 
-      Completer<String>? txAckCompleter;
+      Completer<String>? finalAckCompleter;
       StreamSubscription<List<int>>? notifySub;
+      var receivedIntermediateConnecting = false;
+      String? reportedDeviceIp;
+
       if (notifyChar != null && notifyChar.properties.notify) {
-        txAckCompleter = Completer<String>();
+        finalAckCompleter = Completer<String>();
         try {
           await notifyChar.setNotifyValue(true);
           notifySub = notifyChar.onValueReceived.listen((bytes) {
-            if (bytes.isNotEmpty && !txAckCompleter!.isCompleted) {
-              txAckCompleter.complete(utf8.decode(bytes, allowMalformed: true));
+            if (bytes.isEmpty || finalAckCompleter!.isCompleted) return;
+            final text = utf8.decode(bytes, allowMalformed: true).trim();
+            if (text.isEmpty) return;
+
+            final parsed = _tryParseJsonMap(text);
+            if (parsed != null) {
+              final ackType = parsed['ack']?.toString().toLowerCase() ?? '';
+              final stageType = parsed['stage']?.toString().toLowerCase() ?? '';
+              if (ackType == 'received' || stageType == 'connecting_wifi') {
+                receivedIntermediateConnecting = true;
+                onDeviceConnectingWifi?.call();
+                return; // Wait for final wifi_connected or error notification!
+              }
+              final ipStr = parsed['ip']?.toString().trim();
+              if (ipStr != null && ipStr.isNotEmpty) {
+                reportedDeviceIp = ipStr;
+              }
             }
+            finalAckCompleter.complete(text);
           });
         } catch (_) {
-          txAckCompleter = null;
+          finalAckCompleter = null;
         }
       }
 
@@ -345,6 +601,7 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
           schemaAChars[schemaAPassCharUuid],
           credentials.password,
           chunkSize: maxWriteChunk,
+          allowEmpty: true,
         );
         await _writeOptionalChar(
           schemaAChars[schemaAServerCharUuid],
@@ -392,24 +649,26 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
       }
 
       var ackText = '';
-      if (txAckCompleter != null) {
-        ackText = await txAckCompleter.future.timeout(
-          const Duration(milliseconds: 2500),
-          onTimeout: () => '',
+      if (finalAckCompleter != null) {
+        // Wait up to 16s when firmware notifies `connecting_wifi` (live STA test),
+        // or 4.5s for legacy immediate-ACK firmwares.
+        ackText = await finalAckCompleter.future.timeout(
+          const Duration(milliseconds: 4500),
+          onTimeout: () async {
+            if (!receivedIntermediateConnecting) return '';
+            return finalAckCompleter!.future.timeout(
+              const Duration(seconds: 12),
+              onTimeout: () => '',
+            );
+          },
         );
       }
       await notifySub?.cancel();
       await handle.disconnect();
 
-      final lowerAck = ackText.trim().toLowerCase();
-      if (lowerAck.startsWith('error:') ||
-          lowerAck.contains('"error"') ||
-          lowerAck.contains('invalid_json')) {
-        return Err(
-          TransportFailure(
-            'El dispositivo rechazó los datos de red ($ackText). Verifica el Wi-Fi e inténtalo nuevamente.',
-          ),
-        );
+      final failureFromAck = classifyBleAckFailure(ackText);
+      if (failureFromAck != null) {
+        return Err(failureFromAck);
       }
 
       return Ok(
@@ -424,22 +683,97 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
           model: resolvedModel ?? 'Smart Switch',
           firmwareVersion: resolvedFw ?? '0.0.8',
           macOrBssid: resolvedMac,
+          ipAddress: reportedDeviceIp ?? candidate.ipAddress,
+          inspection: resolvedInspection,
         ),
       );
     } catch (e) {
       try {
         await handle.disconnect();
       } catch (_) {}
-      return Err(TransportFailure('Error durante el envío inalámbrico: $e'));
+      return Err(
+        ConnectionLostFailure(
+          'Se interrumpió la conexión cercana con el dispositivo: $e',
+          recoveryHint:
+              'Mantén el teléfono cerca del dispositivo e inténtalo nuevamente.',
+        ),
+      );
     }
+  }
+
+  /// Maps firmware BLE notification error codes (`auth_failed`, `ap_not_found`,
+  /// `connect_timeout`, `invalid_json`) to typed domain failures.
+  static AppFailure? classifyBleAckFailure(String rawAck) {
+    final trimmed = rawAck.trim();
+    if (trimmed.isEmpty) return null;
+
+    final parsed = _tryParseJsonMap(trimmed);
+    if (parsed != null) {
+      final ack = parsed['ack']?.toString().toLowerCase() ?? '';
+      final status = parsed['status']?.toString().toUpperCase() ?? '';
+      final reason = parsed['reason']?.toString().toLowerCase() ?? '';
+      if (ack == 'error' || status.startsWith('ERROR')) {
+        return switch (reason) {
+          'auth_failed' => const InvalidCredentialsFailure(
+              'No se pudo conectar a la red: la contraseña Wi-Fi es incorrecta.',
+              recoveryHint:
+                  'Verifica la contraseña de tu red Wi-Fi e inténtalo nuevamente.',
+            ),
+          'ap_not_found' => const InvalidCredentialsFailure(
+              'No se pudo conectar a la red: el dispositivo no encontró la red seleccionada.',
+              recoveryHint:
+                  'Asegúrate de elegir una red Wi-Fi de 2.4 GHz con buena señal.',
+            ),
+          'connect_timeout' => const TimeoutFailure(
+              'No se pudo conectar a la red dentro del tiempo esperado.',
+              recoveryHint:
+                  'Acerca el dispositivo al router Wi-Fi y verifica la contraseña.',
+            ),
+          'invalid_ssid' || 'invalid_json' || 'invalid_frame' =>
+            const DeviceRejectedCredentialsFailure(
+              'El dispositivo rechazó el formato de configuración enviado.',
+              recoveryHint:
+                  'Verifica el nombre de la red Wi-Fi e inténtalo nuevamente.',
+            ),
+          _ => const InvalidCredentialsFailure(
+              'No se pudo conectar a la red Wi-Fi seleccionada.',
+              recoveryHint:
+                  'Revisa la contraseña y que la red opere en 2.4 GHz.',
+            ),
+        };
+      }
+      return null;
+    }
+
+    final lower = trimmed.toLowerCase();
+    if (lower.contains('invalid_json') || lower.contains('invalid_frame')) {
+      return const DeviceRejectedCredentialsFailure(
+        'El dispositivo rechazó la configuración enviada.',
+        recoveryHint: 'Inténtalo nuevamente manteniendo el teléfono cerca.',
+      );
+    }
+    if (lower.contains('wifi_failed') || lower.contains('auth_failed')) {
+      return const InvalidCredentialsFailure(
+        'No se pudo conectar a la red: verifica la contraseña Wi-Fi.',
+        recoveryHint: 'Revisa la contraseña e inténtalo nuevamente.',
+      );
+    }
+    if (lower.startsWith('error:')) {
+      return const DeviceRejectedCredentialsFailure(
+        'No se pudo aplicar la configuración en el dispositivo.',
+        recoveryHint: 'Inténtalo nuevamente.',
+      );
+    }
+    return null;
   }
 
   static Future<void> _writeOptionalChar(
     BluetoothCharacteristic? ch,
     String text, {
     int chunkSize = 180,
+    bool allowEmpty = false,
   }) async {
-    if (ch == null || text.isEmpty) return;
+    if (ch == null || (!allowEmpty && text.isEmpty)) return;
     await _writeChunked(ch, utf8.encode(text), chunkSize: chunkSize);
   }
 
@@ -448,8 +782,13 @@ final class BleGattProvisioningAdapter implements IBleProvisioningRepository {
     List<int> bytes, {
     int chunkSize = 180,
   }) async {
-    final withoutResp = !ch.properties.write && ch.properties.writeWithoutResponse;
+    final withoutResp =
+        !ch.properties.write && ch.properties.writeWithoutResponse;
     final effectiveChunk = chunkSize < 20 ? 180 : chunkSize;
+    if (bytes.isEmpty) {
+      await ch.write(const <int>[], withoutResponse: withoutResp);
+      return;
+    }
     for (var offset = 0; offset < bytes.length; offset += effectiveChunk) {
       final end = (offset + effectiveChunk < bytes.length)
           ? offset + effectiveChunk
