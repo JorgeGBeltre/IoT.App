@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../application/controllers/platform_fleet_controller.dart';
 import '../../application/controllers/switch_fleet_controller.dart';
 import '../../domain/entities/switch_device.dart';
 import '../l10n/app_strings.dart';
@@ -11,11 +12,15 @@ class PowerStatisticsScreen extends StatelessWidget {
   const PowerStatisticsScreen({
     super.key,
     required this.deviceId,
-    required this.fleetController,
+    this.fleetController,
+    this.platformFleetController,
+    this.platformDeviceId,
   });
 
   final String deviceId;
-  final SwitchFleetController fleetController;
+  final SwitchFleetController? fleetController;
+  final PlatformFleetController? platformFleetController;
+  final String? platformDeviceId;
 
   static const double _maxRatedWatts = 3500.0; // 16A @ 220V rated switch limit
 
@@ -23,15 +28,27 @@ class PowerStatisticsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
+    final listenables = <Listenable>[
+      if (fleetController != null) fleetController!,
+      if (platformFleetController != null) platformFleetController!,
+    ];
 
     return ListenableBuilder(
-      listenable: fleetController,
+      listenable: Listenable.merge(listenables),
       builder: (context, _) {
-        final device = fleetController.findById(deviceId);
+        final platformDev = platformFleetController?.findById(
+          platformDeviceId ?? deviceId,
+        );
+        final device =
+            platformDev?.toSwitchDevice() ?? fleetController?.findById(deviceId);
         if (device == null) {
           return Scaffold(
             appBar: AppBar(title: Text(s.powerStatsTitle)),
-            body: const Center(child: Text('Switch not found.')),
+            body: Center(
+              child: Text(
+                s.isEs ? 'Interruptor no disponible.' : 'Switch not found.',
+              ),
+            ),
           );
         }
 
@@ -47,7 +64,9 @@ class PowerStatisticsScreen extends StatelessWidget {
             : 1.0;
         final loadRatio =
             (telemetry.activePowerW / _maxRatedWatts).clamp(0.0, 1.0);
-        final isBusy = fleetController.isBusy(device.deviceId);
+        final isBusy = (platformDev != null &&
+                (platformFleetController?.isBusy(platformDev.id) ?? false)) ||
+            (fleetController?.isBusy(device.deviceId) ?? false);
 
         return Scaffold(
           appBar: AppBar(
@@ -55,8 +74,17 @@ class PowerStatisticsScreen extends StatelessWidget {
             actions: <Widget>[
               IconButton(
                 tooltip: s.isEs ? 'Actualizar lecturas' : 'Refresh readings',
-                onPressed:
-                    isBusy ? null : () => fleetController.refreshDevice(device),
+                onPressed: isBusy
+                    ? null
+                    : () {
+                        if (platformDev != null &&
+                            platformFleetController != null) {
+                          platformFleetController!
+                              .refreshSwitchState(platformDev);
+                        } else {
+                          fleetController?.refreshDevice(device);
+                        }
+                      },
                 icon: isBusy
                     ? SizedBox(
                         width: 18,

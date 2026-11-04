@@ -57,8 +57,11 @@ final class SwitchFleetController extends ChangeNotifier {
   bool isBusy(String deviceId) => _busyDeviceIds.contains(deviceId);
 
   SwitchDevice? findById(String deviceId) {
+    final target = deviceId.trim().toUpperCase();
     for (final s in _switches) {
-      if (s.deviceId == deviceId) return s;
+      if (s.deviceId == deviceId || s.deviceId.trim().toUpperCase() == target) {
+        return s;
+      }
     }
     return null;
   }
@@ -111,7 +114,15 @@ final class SwitchFleetController extends ChangeNotifier {
     final res = await _discoverUseCase.execute();
     res.fold(
       onOk: (list) {
-        _switches = list;
+        final discoveredKeys = <String>{
+          for (final d in list) d.deviceId.trim().toUpperCase(),
+        };
+        final preservedCloudOnly = _switches.where(
+          (existing) =>
+              existing.hostIp.isEmpty &&
+              !discoveredKeys.contains(existing.deviceId.trim().toUpperCase()),
+        );
+        _switches = <SwitchDevice>[...list, ...preservedCloudOnly];
         final onlineCount = list.where((d) => d.onlineLan).length;
         recordActivity(
           title: 'Sincronización de red local',
@@ -135,7 +146,10 @@ final class SwitchFleetController extends ChangeNotifier {
   }
 
   void upsertProvisionedSwitch(SwitchDevice device) {
-    final idx = _switches.indexWhere((d) => d.deviceId == device.deviceId);
+    final targetKey = device.deviceId.trim().toUpperCase();
+    final idx = _switches.indexWhere(
+      (d) => d.deviceId.trim().toUpperCase() == targetKey,
+    );
     if (idx >= 0) {
       final copy = List<SwitchDevice>.of(_switches);
       copy[idx] = device;
@@ -144,6 +158,52 @@ final class SwitchFleetController extends ChangeNotifier {
       _switches = <SwitchDevice>[device, ..._switches];
     }
     notifyListeners();
+  }
+
+  /// Synchronizes cloud-backed switch metadata into the local switch list
+  /// idempotently without overwriting active LAN endpoints or causing listener loops.
+  void syncCloudSwitches(Iterable<SwitchDevice> cloudSwitches) {
+    final next = List<SwitchDevice>.of(_switches);
+    var changed = false;
+
+    for (final cloud in cloudSwitches) {
+      final key = cloud.deviceId.trim().toUpperCase();
+      if (key.isEmpty) continue;
+      final idx = next.indexWhere(
+        (s) => s.deviceId.trim().toUpperCase() == key,
+      );
+      if (idx < 0) {
+        next.add(cloud);
+        changed = true;
+        continue;
+      }
+
+      final existing = next[idx];
+      final mergedName =
+          cloud.name.trim().isNotEmpty ? cloud.name : existing.name;
+      final mergedRoom =
+          cloud.room.trim().isNotEmpty ? cloud.room : existing.room;
+      final mergedRelay = existing.onlineLan ? existing.relayOn : cloud.relayOn;
+      final mergedTelemetry = existing.telemetry ?? cloud.telemetry;
+
+      if (existing.name != mergedName ||
+          existing.room != mergedRoom ||
+          existing.relayOn != mergedRelay ||
+          (existing.telemetry == null && mergedTelemetry != null)) {
+        next[idx] = existing.copyWith(
+          name: mergedName,
+          room: mergedRoom,
+          relayOn: mergedRelay,
+          telemetry: mergedTelemetry,
+        );
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      _switches = next;
+      notifyListeners();
+    }
   }
 
   Future<SwitchDevice> renameAndAssignRoom(

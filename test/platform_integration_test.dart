@@ -678,11 +678,23 @@ void main() {
         await tester.pumpAndSettle();
         expect(dispatchedCommands, isNotEmpty);
 
-        // 4. Open Switch Detail -> Rename via PATCH /api/v1/devices/{id}
+        // 4. Open Switch Detail -> Directly renders official full-featured SwitchDetailScreen
+        //    (4-action dock + power-on state + settings, zero intermediate wrapper!)
         await tester.tap(find.text('Interruptor Cocina'));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('switch_detail_channel_1_btn')), findsOneWidget);
         expect(find.byKey(const Key('switch_detail_channel_2_btn')), findsOneWidget);
+        expect(find.text('Programación'), findsOneWidget);
+        expect(find.text('Temporizador'), findsOneWidget);
+        expect(find.text('Ciclo repetitivo'), findsOneWidget);
+        expect(find.text('Auto-apagado'), findsOneWidget);
+        expect(find.textContaining('Horarios, temporizadores y ajustes avanzados'), findsNothing);
+        await tester.scrollUntilVisible(
+          find.text('Estado tras corte eléctrico'),
+          140,
+          scrollable: find.byType(Scrollable).last,
+        );
+        expect(find.text('Estado tras corte eléctrico'), findsOneWidget);
 
         await tester.tap(find.byKey(const Key('device_detail_edit_btn')));
         await tester.pumpAndSettle();

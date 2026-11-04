@@ -48,21 +48,18 @@ final class _FakeSecureBackend implements ISecureKeyValueBackend {
 
 final class _FakeWifiScanner implements IWifiScannerService {
   _FakeWifiScanner({
-    this.scanSupported = true,
     this.wifiEnabled = true,
     this.bluetoothEnabled = true,
-    this.locationServiceEnabled = true,
-    this.permissionGranted = true,
     this.currentSsid,
     this.currentBssid,
     this.networks = const <ScannedWifiNetwork>[],
   });
 
-  bool scanSupported;
+  bool scanSupported = true;
   bool wifiEnabled;
   bool bluetoothEnabled;
-  bool locationServiceEnabled;
-  bool permissionGranted;
+  bool locationServiceEnabled = true;
+  bool permissionGranted = true;
   String? currentSsid;
   String? currentBssid;
   List<ScannedWifiNetwork> networks;
@@ -138,7 +135,6 @@ final class _ConfigurableBleRepo
     implements IBleProvisioningRepository, IBleConfigurationInspector {
   _ConfigurableBleRepo({
     this.candidates = const <DiscoveredCandidate>[],
-    this.detailedInspection,
   });
 
   List<DiscoveredCandidate> candidates;
@@ -301,7 +297,7 @@ MockClient _standardProvisionMockHttp({
   return MockClient((req) async {
     if (isDeviceConnectedToHotspotWithoutInternet != null &&
         isDeviceConnectedToHotspotWithoutInternet()) {
-      throw const http.ClientException(
+      throw http.ClientException(
         'No internet while bound to temporary device SoftAP',
       );
     }
@@ -465,6 +461,7 @@ void main() {
         );
         await tester
             .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
 
@@ -500,6 +497,7 @@ void main() {
 
         await tester
             .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
         expect(bleRepo.lastSentCredentials?.password, '12345678');
@@ -546,6 +544,7 @@ void main() {
         );
         await tester
             .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
 
@@ -649,6 +648,7 @@ void main() {
 
         await tester
             .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('onboarding_start_btn')));
         await tester.pumpAndSettle();
 

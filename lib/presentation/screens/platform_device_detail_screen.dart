@@ -5,13 +5,15 @@ import 'package:latlong2/latlong.dart';
 import '../../application/controllers/platform_fleet_controller.dart';
 import '../../application/controllers/switch_fleet_controller.dart';
 import '../../domain/entities/platform_device.dart';
+import '../../infrastructure/provisioning/provisioning_manager.dart';
 import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
 import 'switch_detail_screen.dart';
 
 /// Capability-driven device detail & settings view (`plan.md` §5, §7.2):
-/// - Smart Switch (1..4 channels + live power telemetry)
+/// - Pure Smart Switches delegate directly to the unified `SwitchDetailScreen`
+///   (zero intermediate wrapper screen).
 /// - Vehicle / GPS Tracker (embedded map + speed/heading/coordinates)
 /// - Monitoring / GLP Sensor (tank level, pressure, temperature, battery)
 /// - Device Configuration (Rename, Room assignment, Unbind)
@@ -21,12 +23,14 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
     required this.deviceId,
     required this.platformFleetController,
     this.localFleetController,
+    this.provisioningManager,
     this.offlineMapTiles = false,
   });
 
   final String deviceId;
   final PlatformFleetController platformFleetController;
   final SwitchFleetController? localFleetController;
+  final ProvisioningManager? provisioningManager;
   final bool offlineMapTiles;
 
   Future<void> _showEditDialog(
@@ -106,6 +110,7 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
         final device = platformFleetController.findById(deviceId);
         if (device == null) {
           return Scaffold(
+            backgroundColor: p.pageBg,
             appBar: AppBar(),
             body: Center(
               child: Text(
@@ -113,6 +118,17 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
                 style: TextStyle(color: p.textSecondary),
               ),
             ),
+          );
+        }
+
+        // Pure Smart Switches open the official full-featured SwitchDetailScreen directly.
+        if (device.primaryCategory == PlatformDeviceCategory.smartSwitch) {
+          return SwitchDetailScreen(
+            deviceId: device.chipId.isNotEmpty ? device.chipId : device.id,
+            platformDeviceId: device.id,
+            fleetController: localFleetController,
+            platformFleetController: platformFleetController,
+            provisioningManager: provisioningManager,
           );
         }
 
@@ -134,19 +150,71 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
         return Scaffold(
           backgroundColor: p.pageBg,
           appBar: AppBar(
-            title: Text(device.name),
+            titleSpacing: 4,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  device.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 17.5,
+                    fontWeight: FontWeight.w800,
+                    color: p.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: device.isOnline ? p.statusOnline : p.textHint,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        statusLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: device.isOnline
+                              ? p.statusOnline
+                              : p.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
             actions: <Widget>[
               IconButton(
                 key: const Key('device_detail_edit_btn'),
                 tooltip: es ? 'Editar nombre y espacio' : 'Edit name and room',
                 onPressed: busy ? null : () => _showEditDialog(context, device),
-                icon: const Icon(Icons.edit_outlined),
+                icon: Icon(
+                  Icons.edit_outlined,
+                  size: 20,
+                  color: p.textSecondary,
+                ),
               ),
               IconButton(
                 key: const Key('device_detail_unbind_btn'),
                 tooltip: es ? 'Desvincular equipo' : 'Unlink device',
                 onPressed: busy ? null : () => _confirmUnbind(context, device),
-                icon: Icon(Icons.link_off_rounded, color: p.statusDanger),
+                icon: Icon(
+                  Icons.link_off_rounded,
+                  size: 20,
+                  color: p.textSecondary,
+                ),
               ),
             ],
           ),
@@ -237,29 +305,34 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
                 ),
               ],
 
-              if (device.localSwitch != null &&
-                  localFleetController != null) ...<Widget>[
+              if (device.isSwitch) ...<Widget>[
                 const SizedBox(height: AppTokens.spaceLg),
                 Container(
                   decoration: BoxDecoration(
                     color: p.cardSurface,
                     borderRadius: BorderRadius.circular(AppTokens.radiusLg),
                     border: Border.all(color: p.dividerLine),
+                    boxShadow: p.cardShadows,
                   ),
                   child: ListTile(
                     leading: Icon(Icons.schedule_rounded, color: p.brandPrimary),
                     title: Text(
                       es
-                          ? 'Horarios, temporizadores y ajustes avanzados'
-                          : 'Schedules, timers & advanced settings',
+                          ? 'Horarios, temporizadores y ajustes del relé'
+                          : 'Schedules, timers & relay settings',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => SwitchDetailScreen(
-                          deviceId: device.localSwitch!.deviceId,
-                          fleetController: localFleetController!,
+                          deviceId: device.chipId.isNotEmpty
+                              ? device.chipId
+                              : device.id,
+                          platformDeviceId: device.id,
+                          fleetController: localFleetController,
+                          platformFleetController: platformFleetController,
+                          provisioningManager: provisioningManager,
                         ),
                       ),
                     ),

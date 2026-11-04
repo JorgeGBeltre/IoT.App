@@ -239,8 +239,79 @@ final class PlatformDevice {
   DevicePosition? get position => latestPosition;
 
   double? get activePowerW =>
-      metricDouble(const <String>['power_w', 'active_power_w', 'power']) ??
+      metricDouble(const <String>['power_w', 'active_power_w', 'activePowerW', 'power']) ??
       localSwitch?.telemetry?.activePowerW;
+
+  StartupMode get startupMode {
+    if (localSwitch != null) return localSwitch!.startupMode;
+    final raw = latestMetrics['startup'] ?? latestMetrics['startup_mode'];
+    return StartupMode.fromWire(raw?.toString());
+  }
+
+  PulseConfig get pulseConfig {
+    if (localSwitch != null) return localSwitch!.pulse;
+    final rawEn = latestMetrics['pulse'] ?? latestMetrics['pulse_enabled'];
+    final rawWidth = latestMetrics['pulseWidth'] ?? latestMetrics['pulse_width_ms'];
+    final widthMs = rawWidth is num
+        ? rawWidth.toInt()
+        : (int.tryParse(rawWidth?.toString() ?? '') ?? 1000);
+    return PulseConfig(
+      enabled: _truthyMetric(rawEn),
+      widthMs: widthMs >= 500 ? widthMs : 1000,
+    );
+  }
+
+  bool get sledOnline {
+    if (localSwitch != null) return localSwitch!.sledOnline;
+    final raw = latestMetrics['sledOnline'] ?? latestMetrics['sled_online'];
+    if (raw == null) return true;
+    return _truthyMetric(raw);
+  }
+
+  int? get rssiDbm {
+    if (localSwitch?.rssiDbm != null) return localSwitch!.rssiDbm;
+    final v = metricDouble(const <String>['rssi', 'rssi_dbm', 'wifi_rssi']);
+    return v?.round();
+  }
+
+  String get firmwareVersion {
+    final raw = latestMetrics['fw_version'] ??
+        latestMetrics['firmwareVersion'] ??
+        latestMetrics['firmware_version'];
+    if (raw != null && raw.toString().trim().isNotEmpty) {
+      return raw.toString().trim();
+    }
+    return localSwitch?.firmwareVersion ?? '';
+  }
+
+  PowerTelemetry? get powerTelemetry {
+    if (localSwitch?.telemetry != null) return localSwitch!.telemetry;
+    final w = metricDouble(
+      const <String>['power_w', 'active_power_w', 'activePowerW', 'power'],
+    );
+    final v = metricDouble(
+      const <String>['voltage_v', 'voltageV', 'voltage'],
+    );
+    final a = metricDouble(
+      const <String>['current_a', 'currentA', 'current'],
+    );
+    final day = metricDouble(
+      const <String>['energy_day_kwh', 'day_kwh', 'dayKwh'],
+    );
+    final month = metricDouble(
+      const <String>['energy_month_kwh', 'month_kwh', 'monthKwh'],
+    );
+    if (w == null && v == null && a == null && day == null && month == null) {
+      return null;
+    }
+    return PowerTelemetry(
+      voltageV: v ?? 0.0,
+      currentA: a ?? 0.0,
+      activePowerW: w ?? 0.0,
+      dayKwh: day ?? 0.0,
+      monthKwh: month ?? 0.0,
+    );
+  }
 
   double? get tankLevelPercent => metricDouble(
         const <String>['tank_level_pct', 'level_pct', 'glp_level', 'level'],
@@ -410,6 +481,38 @@ final class PlatformDevice {
           'energy_day_kwh': sw.telemetry!.dayKwh,
       },
       localSwitch: sw,
+    );
+  }
+
+  /// Resolves a complete `SwitchDevice` representation merging any local LAN
+  /// endpoint (`localSwitch`) with cloud identity, metrics, and hardware settings.
+  SwitchDevice toSwitchDevice() {
+    final local = localSwitch;
+    final resolvedChip = chipId.trim().isNotEmpty ? chipId.trim() : id;
+    if (local != null) {
+      return local.copyWith(
+        name: name.trim().isNotEmpty ? name : local.name,
+        room: room.trim().isNotEmpty ? room : local.room,
+        model: model.trim().isNotEmpty ? model : local.model,
+        relayOn: isChannelOn(1),
+        telemetry: powerTelemetry ?? local.telemetry,
+      );
+    }
+    return SwitchDevice(
+      deviceId: resolvedChip,
+      name: name,
+      hostIp: '',
+      room: room,
+      model: model.trim().isNotEmpty ? model : 'Smart Switch',
+      firmwareVersion:
+          firmwareVersion.isNotEmpty ? firmwareVersion : '1.0.0',
+      relayOn: isChannelOn(1),
+      startupMode: startupMode,
+      pulse: pulseConfig,
+      sledOnline: sledOnline,
+      rssiDbm: rssiDbm,
+      telemetry: powerTelemetry,
+      onlineLan: false,
     );
   }
 }

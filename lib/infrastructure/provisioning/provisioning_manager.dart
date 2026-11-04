@@ -915,10 +915,10 @@ final class ProvisioningManager extends ChangeNotifier {
               ap.ssid,
               const <String>{},
             ),
-            inspection: DeviceStateInspection(
+            inspection: const DeviceStateInspection(
               status: DeviceConfigurationStatus.provisioningMode,
               inProvisioningMode: true,
-              compatibleMethods: const <ProvisioningMethodId>[
+              compatibleMethods: <ProvisioningMethodId>[
                 ProvisioningMethodId.wifiHotspot,
                 ProvisioningMethodId.bleQuickPair,
               ],

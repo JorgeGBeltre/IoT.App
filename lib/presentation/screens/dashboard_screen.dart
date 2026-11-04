@@ -224,6 +224,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   MaterialPageRoute<void>(
                     builder: (_) => HomeSearchScreen(
                       fleetController: widget.fleetController,
+                      platformFleetController: widget.platformFleetController,
+                      provisioningManager: widget.provisioningManager,
                     ),
                   ),
                 ),
@@ -645,6 +647,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 deviceId: device.id,
                                 platformFleetController: pf,
                                 localFleetController: widget.fleetController,
+                                provisioningManager: widget.provisioningManager,
                                 offlineMapTiles: widget.offlineMapTiles,
                               ),
                             ),
@@ -852,12 +855,20 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
     final lang = es ? AppLanguage.es : AppLanguage.en;
     final statusColor = device.isOnline ? p.statusOnline : p.textHint;
 
+    final isPureSwitch =
+        device.primaryCategory == PlatformDeviceCategory.smartSwitch;
+    final isPrimaryOn = device.isChannelOn(1);
+
     String subtitleMetric = PresentationLabels.formatCategoryLabel(
       device.category,
       language: lang,
     );
     if (device.isSwitch && device.activePowerW != null) {
       subtitleMetric = '${device.activePowerW!.toStringAsFixed(1)} W';
+    } else if (device.isSwitch) {
+      subtitleMetric = isPrimaryOn
+          ? (es ? 'Encendido' : 'ON')
+          : (es ? 'Apagado' : 'OFF');
     } else if (device.isGps && device.position?.speedKph != null) {
       subtitleMetric = '${device.position!.speedKph!.toStringAsFixed(0)} km/h';
     } else if (device.isSensor && device.tankLevelPercent != null) {
@@ -887,34 +898,77 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
             child: Row(
               children: <Widget>[
                 Container(
-                  width: 48,
-                  height: 48,
+                  width: 50,
+                  height: 50,
+                  padding: EdgeInsets.all(isPureSwitch ? 7 : 0),
                   decoration: BoxDecoration(
-                    color: device.isOnline ? p.brandTintFill : p.elevatedInput,
+                    color: device.isOnline
+                        ? p.brandTintFill.withValues(
+                            alpha: p.isDark ? 0.85 : 0.72,
+                          )
+                        : p.elevatedInput,
                     borderRadius: BorderRadius.circular(AppTokens.radiusMd),
                   ),
-                  child: Icon(
-                    _iconForCategory(device.category),
-                    color: device.isOnline ? p.brandPrimary : p.textSecondary,
-                    size: 25,
-                  ),
+                  child: isPureSwitch
+                      ? Image.asset(
+                          device.isOnline
+                              ? AppAssets.uiid32ListOnline
+                              : AppAssets.uiid32ListOffline,
+                          fit: BoxFit.contain,
+                        )
+                      : Icon(
+                          _iconForCategory(device.category),
+                          color: device.isOnline
+                              ? p.brandPrimary
+                              : p.textSecondary,
+                          size: 25,
+                        ),
                 ),
                 const SizedBox(width: AppTokens.spaceMd),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        device.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w700,
-                          color: p.textPrimary,
-                        ),
+                      Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              device.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                          ),
+                          if (device.room.isNotEmpty) ...<Widget>[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.elevatedInput,
+                                borderRadius: BorderRadius.circular(
+                                  AppTokens.radiusPill,
+                                ),
+                              ),
+                              child: Text(
+                                device.room,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 5),
                       Row(
                         children: <Widget>[
                           Container(
@@ -928,7 +982,7 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              '${PresentationLabels.formatOperationalStatus(device.operationalStatus, onlineLanFallback: device.localSwitch?.onlineLan ?? false, language: lang)}${device.room.isNotEmpty ? " • ${device.room}" : ""} • $subtitleMetric',
+                              '${PresentationLabels.formatOperationalStatus(device.operationalStatus, onlineLanFallback: device.localSwitch?.onlineLan ?? false, language: lang)} • $subtitleMetric',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -954,27 +1008,32 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
                 if (onToggleSwitch != null)
                   busy
                       ? SizedBox(
-                          width: 24,
-                          height: 24,
+                          width: 28,
+                          height: 28,
                           child: CircularProgressIndicator(
-                            strokeWidth: 2,
+                            strokeWidth: 2.2,
                             color: p.brandPrimary,
                           ),
                         )
-                      : IconButton.filledTonal(
-                          key: Key('home_toggle_${device.id}'),
-                          style: IconButton.styleFrom(
-                            backgroundColor: device.isChannelOn(1)
-                                ? p.brandPrimary
-                                : p.elevatedInput,
-                            foregroundColor: device.isChannelOn(1)
-                                ? Colors.white
-                                : p.textSecondary,
-                          ),
-                          onPressed: onToggleSwitch,
-                          icon: const Icon(
-                            Icons.power_settings_new_rounded,
-                            size: 20,
+                      : Semantics(
+                          button: true,
+                          toggled: isPrimaryOn,
+                          label: device.name,
+                          child: InkWell(
+                            key: Key('home_toggle_${device.id}'),
+                            borderRadius:
+                                BorderRadius.circular(AppTokens.radiusPill),
+                            onTap: onToggleSwitch,
+                            child: SizedBox(
+                              width: 58,
+                              height: 34,
+                              child: Image.asset(
+                                isPrimaryOn
+                                    ? AppAssets.switchBtnOn
+                                    : AppAssets.switchBtnOff,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
                           ),
                         )
                 else

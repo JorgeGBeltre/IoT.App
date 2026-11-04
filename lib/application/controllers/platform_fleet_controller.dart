@@ -38,6 +38,7 @@ final class PlatformFleetController extends ChangeNotifier {
   final List<RealtimeAlertEvent> _recentAlerts = <RealtimeAlertEvent>[];
   bool _isLoading = false;
   bool _realtimeConnected = false;
+  bool _isSyncingToLocal = false;
   AppFailure? _lastError;
 
   bool get isLoading => _isLoading;
@@ -51,22 +52,28 @@ final class PlatformFleetController extends ChangeNotifier {
   List<PlatformDevice> get devices {
     final localByChip = <String, SwitchDevice>{
       if (_localSwitches != null)
-        for (final sw in _localSwitches.switches) sw.deviceId: sw,
+        for (final sw in _localSwitches.switches)
+          sw.deviceId.trim().toUpperCase(): sw,
     };
 
     final merged = <PlatformDevice>[];
     final seenChips = <String>{};
 
     for (final cloud in _cloudDevices) {
-      seenChips.add(cloud.chipId);
-      final local = localByChip[cloud.chipId] ?? localByChip[cloud.id];
+      final normChip = cloud.chipId.trim().toUpperCase();
+      if (normChip.isNotEmpty) {
+        seenChips.add(normChip);
+      }
+      final normId = cloud.id.trim().toUpperCase();
+      final local = (normChip.isNotEmpty ? localByChip[normChip] : null) ??
+          localByChip[normId];
       merged.add(
         local != null ? cloud.copyWith(localSwitch: local) : cloud,
       );
     }
 
     for (final entry in localByChip.entries) {
-      if (!seenChips.contains(entry.key)) {
+      if (!seenChips.contains(entry.key) && entry.value.hostIp.isNotEmpty) {
         merged.add(PlatformDevice.fromLocalSwitch(entry.value));
       }
     }
@@ -90,8 +97,14 @@ final class PlatformFleetController extends ChangeNotifier {
   bool isBusy(String deviceId) => _busyDeviceIds.contains(deviceId);
 
   PlatformDevice? findById(String idOrChip) {
+    final norm = idOrChip.trim().toUpperCase();
     for (final d in devices) {
-      if (d.id == idOrChip || d.chipId == idOrChip) return d;
+      if (d.id == idOrChip ||
+          d.chipId == idOrChip ||
+          d.id.trim().toUpperCase() == norm ||
+          (d.chipId.isNotEmpty && d.chipId.trim().toUpperCase() == norm)) {
+        return d;
+      }
     }
     return null;
   }
@@ -133,7 +146,10 @@ final class PlatformFleetController extends ChangeNotifier {
     }
 
     cloudRes.fold(
-      onOk: (list) => _cloudDevices = list,
+      onOk: (list) {
+        _cloudDevices = list;
+        _syncSwitchesToLocal();
+      },
       onErr: (f) => _lastError = f,
     );
 
@@ -142,8 +158,11 @@ final class PlatformFleetController extends ChangeNotifier {
   }
 
   void upsertDevice(PlatformDevice device) {
+    final normChip = device.chipId.trim().toUpperCase();
     final idx = _cloudDevices.indexWhere(
-      (d) => d.id == device.id || (device.chipId.isNotEmpty && d.chipId == device.chipId),
+      (d) =>
+          d.id == device.id ||
+          (normChip.isNotEmpty && d.chipId.trim().toUpperCase() == normChip),
     );
     final next = List<PlatformDevice>.of(_cloudDevices);
     if (idx >= 0) {
@@ -152,6 +171,7 @@ final class PlatformFleetController extends ChangeNotifier {
       next.insert(0, device);
     }
     _cloudDevices = next;
+    _syncSwitchesToLocal();
     notifyListeners();
   }
 
@@ -165,14 +185,14 @@ final class PlatformFleetController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      // Hybrid control: if local LAN switch is online for 1-channel relay, prefer instant LAN
-      // and also dispatch cloud command if backed by IoT.Api UUID.
+      var lanSucceeded = false;
       if (channel == 1 &&
           device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null) {
         final lanRes = await _localSwitches.toggleRelay(device.localSwitch!);
-        if (lanRes.isOk && !_looksLikeUuid(device.id)) {
+        lanSucceeded = lanRes.isOk;
+        if (lanSucceeded && !_looksLikeUuid(device.id)) {
           _applyOptimisticChannelState(device.id, channel, targetState);
           return const Ok(null);
         }
@@ -190,7 +210,7 @@ final class PlatformFleetController extends ChangeNotifier {
         commandName: cmdName,
         payload: payload,
       );
-      if (res.isOk) {
+      if (res.isOk || lanSucceeded) {
         _applyOptimisticChannelState(device.id, channel, targetState);
         return const Ok(null);
       }
@@ -200,6 +220,175 @@ final class PlatformFleetController extends ChangeNotifier {
       _busyDeviceIds.remove(device.id);
       notifyListeners();
     }
+  }
+
+  Future<Result<void>> setSwitchStartupMode(
+    PlatformDevice device,
+    StartupMode mode,
+  ) async {
+    _busyDeviceIds.add(device.id);
+    notifyListeners();
+    try {
+      var lanOk = false;
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final r = await _localSwitches.setStartupMode(device.localSwitch!, mode);
+        lanOk = r.isOk;
+      }
+
+      if (_looksLikeUuid(device.id)) {
+        final cloudRes = await _apiClient.sendCommand(
+          deviceId: device.id,
+          commandName: 'startup:${mode.wireValue}',
+        );
+        if (cloudRes.isOk || lanOk) {
+          _applyOptimisticMetricPatch(
+            device.id,
+            <String, Object?>{'startup': mode.wireValue},
+          );
+          if (_localSwitches != null && !lanOk) {
+            final mirrored = _localSwitches.findById(device.chipId);
+            if (mirrored != null) {
+              _localSwitches.upsertProvisionedSwitch(
+                mirrored.copyWith(startupMode: mode),
+              );
+            }
+          }
+          return const Ok(null);
+        }
+        return Err(cloudRes.failureOrNull!);
+      }
+
+      if (lanOk) return const Ok(null);
+      return const Err(
+        TransportFailure('No se pudo actualizar el estado de arranque.'),
+      );
+    } finally {
+      _busyDeviceIds.remove(device.id);
+      notifyListeners();
+    }
+  }
+
+  Future<Result<void>> setSwitchPulseConfig(
+    PlatformDevice device,
+    PulseConfig config,
+  ) async {
+    _busyDeviceIds.add(device.id);
+    notifyListeners();
+    try {
+      var lanOk = false;
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final r =
+            await _localSwitches.setPulseConfig(device.localSwitch!, config);
+        lanOk = r.isOk;
+      }
+
+      if (_looksLikeUuid(device.id)) {
+        final wireCmd = config.enabled
+            ? 'pulse:on,${config.widthMs}'
+            : 'pulse:off';
+        final cloudRes = await _apiClient.sendCommand(
+          deviceId: device.id,
+          commandName: wireCmd,
+        );
+        if (cloudRes.isOk || lanOk) {
+          _applyOptimisticMetricPatch(
+            device.id,
+            <String, Object?>{
+              'pulse': config.enabled ? 'on' : 'off',
+              'pulseWidth': config.widthMs,
+            },
+          );
+          if (_localSwitches != null && !lanOk) {
+            final mirrored = _localSwitches.findById(device.chipId);
+            if (mirrored != null) {
+              _localSwitches.upsertProvisionedSwitch(
+                mirrored.copyWith(pulse: config),
+              );
+            }
+          }
+          return const Ok(null);
+        }
+        return Err(cloudRes.failureOrNull!);
+      }
+
+      if (lanOk) return const Ok(null);
+      return const Err(
+        TransportFailure('No se pudo guardar el modo pulso en el equipo.'),
+      );
+    } finally {
+      _busyDeviceIds.remove(device.id);
+      notifyListeners();
+    }
+  }
+
+  Future<Result<void>> setSwitchStatusLed(
+    PlatformDevice device, {
+    required bool enabled,
+  }) async {
+    _busyDeviceIds.add(device.id);
+    notifyListeners();
+    try {
+      var lanOk = false;
+      if (device.localSwitch != null &&
+          device.localSwitch!.onlineLan &&
+          _localSwitches != null) {
+        final r = await _localSwitches.setStatusLed(
+          device.localSwitch!,
+          enabled: enabled,
+        );
+        lanOk = r.isOk;
+      }
+
+      if (_looksLikeUuid(device.id)) {
+        final cloudRes = await _apiClient.sendCommand(
+          deviceId: device.id,
+          commandName: enabled ? 'sled:on' : 'sled:off',
+        );
+        if (cloudRes.isOk || lanOk) {
+          _applyOptimisticMetricPatch(
+            device.id,
+            <String, Object?>{'sledOnline': enabled ? 'on' : 'off'},
+          );
+          if (_localSwitches != null && !lanOk) {
+            final mirrored = _localSwitches.findById(device.chipId);
+            if (mirrored != null) {
+              _localSwitches.upsertProvisionedSwitch(
+                mirrored.copyWith(sledOnline: enabled),
+              );
+            }
+          }
+          return const Ok(null);
+        }
+        return Err(cloudRes.failureOrNull!);
+      }
+
+      if (lanOk) return const Ok(null);
+      return const Err(
+        TransportFailure('No se pudo actualizar el indicador luminoso.'),
+      );
+    } finally {
+      _busyDeviceIds.remove(device.id);
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshSwitchState(PlatformDevice device) async {
+    if (device.localSwitch != null &&
+        device.localSwitch!.hostIp.isNotEmpty &&
+        _localSwitches != null) {
+      await _localSwitches.refreshDevice(device.localSwitch!);
+    }
+    if (_looksLikeUuid(device.id)) {
+      await _apiClient.sendCommand(
+        deviceId: device.id,
+        commandName: 'status',
+      );
+    }
+    await refreshDevices();
   }
 
   Future<Result<PlatformDevice>> renameAndMoveRoom(
@@ -240,17 +429,24 @@ final class PlatformFleetController extends ChangeNotifier {
     _busyDeviceIds.add(device.id);
     notifyListeners();
     try {
-      if (device.localSwitch != null && _localSwitches != null) {
-        await _localSwitches.removeSwitch(device.localSwitch!.deviceId);
-      }
       if (_looksLikeUuid(device.id)) {
         final res = await _apiClient.deleteDevice(device.id);
         if (res case Err(:final failure)) {
           return Err(failure);
         }
       }
+      if (_localSwitches != null) {
+        final localId = device.localSwitch?.deviceId ?? device.chipId;
+        if (localId.trim().isNotEmpty) {
+          await _localSwitches.removeSwitch(localId);
+        }
+      }
       _cloudDevices = _cloudDevices
-          .where((d) => d.id != device.id && d.chipId != device.chipId)
+          .where(
+            (d) =>
+                d.id != device.id &&
+                (device.chipId.isEmpty || d.chipId != device.chipId),
+          )
           .toList();
       return const Ok(null);
     } finally {
@@ -277,6 +473,40 @@ final class PlatformFleetController extends ChangeNotifier {
     final next = List<PlatformDevice>.of(_cloudDevices);
     next[idx] = current.copyWith(latestMetrics: nextMetrics);
     _cloudDevices = next;
+    _syncSwitchesToLocal();
+  }
+
+  void _applyOptimisticMetricPatch(
+    String deviceId,
+    Map<String, Object?> patch,
+  ) {
+    final idx = _cloudDevices.indexWhere((d) => d.id == deviceId);
+    if (idx < 0) return;
+    final current = _cloudDevices[idx];
+    final nextMetrics = <String, Object?>{
+      ...current.latestMetrics,
+      ...patch,
+    };
+    final next = List<PlatformDevice>.of(_cloudDevices);
+    next[idx] = current.copyWith(latestMetrics: nextMetrics);
+    _cloudDevices = next;
+  }
+
+  void _syncSwitchesToLocal() {
+    final local = _localSwitches;
+    if (local == null || _isSyncingToLocal) return;
+    _isSyncingToLocal = true;
+    try {
+      final switchModels = _cloudDevices
+          .where((d) => d.isSwitch)
+          .map((d) => d.toSwitchDevice())
+          .toList();
+      if (switchModels.isNotEmpty) {
+        local.syncCloudSwitches(switchModels);
+      }
+    } finally {
+      _isSyncingToLocal = false;
+    }
   }
 
   void _bindRealtimeStreams() {
@@ -367,6 +597,7 @@ final class PlatformFleetController extends ChangeNotifier {
   }
 
   void _onLocalSwitchesUpdated() {
+    if (_isSyncingToLocal) return;
     notifyListeners();
   }
 
