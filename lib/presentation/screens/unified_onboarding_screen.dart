@@ -239,6 +239,17 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
             ? mgr.detectedHotspotNetworks.first.ssid
             : null);
 
+    WifiSecurityType? matchedHotspotSecurity;
+    if (effectiveHotspotSsid != null && effectiveHotspotSsid.isNotEmpty) {
+      for (final net in mgr.detectedHotspotNetworks) {
+        if (net.ssid.trim().toLowerCase() ==
+            effectiveHotspotSsid.toLowerCase()) {
+          matchedHotspotSecurity = net.securityType;
+          break;
+        }
+      }
+    }
+
     final req = ProvisioningRequestContext(
       method: _selectedMethod,
       wifiSsid: _wifiSsidCtrl.text.trim(),
@@ -252,6 +263,7 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
       roomName: _selectedRoom,
       targetCandidate: _pickedCandidate,
       hotspotSsid: effectiveHotspotSsid,
+      hotspotSecurityType: matchedHotspotSecurity,
       manualDeviceId: _manualIdCtrl.text.trim().isEmpty
           ? null
           : _manualIdCtrl.text.trim(),

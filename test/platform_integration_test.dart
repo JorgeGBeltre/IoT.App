@@ -113,6 +113,7 @@ final class _FakeSoftApRepo implements ISoftApProvisioningRepository {
   Future<Result<void>> connectToDeviceSoftAp({
     required String softApSsid,
     String softApPassword = '12345678',
+    WifiSecurityType? hotspotSecurityType,
   }) async =>
       const Ok(null);
 

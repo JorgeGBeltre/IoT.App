@@ -15,6 +15,7 @@ import 'package:iot_app/domain/entities/matter_setup_payload.dart';
 import 'package:iot_app/domain/entities/provisioning_credentials.dart';
 import 'package:iot_app/domain/entities/provisioning_mode.dart';
 import 'package:iot_app/domain/entities/switch_device.dart';
+import 'package:iot_app/domain/entities/wifi_network_entities.dart';
 import 'package:iot_app/domain/repositories/i_acoustic_pairing_repository.dart';
 import 'package:iot_app/domain/repositories/i_ble_provisioning_repository.dart';
 import 'package:iot_app/domain/repositories/i_device_vault_repository.dart';
@@ -115,6 +116,7 @@ final class _FakeSoftApRepo implements ISoftApProvisioningRepository {
   Future<Result<void>> connectToDeviceSoftAp({
     required String softApSsid,
     String softApPassword = '12345678',
+    WifiSecurityType? hotspotSecurityType,
   }) async =>
       const Ok(null);
 

@@ -23,6 +23,7 @@ import 'package:iot_app/infrastructure/ble/ble_gatt_provisioning_adapter.dart';
 import 'package:iot_app/infrastructure/provisioning/provisioning_manager.dart';
 import 'package:iot_app/infrastructure/realtime/fleet_signalr_service.dart';
 import 'package:iot_app/infrastructure/smartconfig/esptouch_airkiss_udp_adapter.dart';
+import 'package:iot_app/infrastructure/softap/compatible_softap_http_adapter.dart';
 import 'package:iot_app/infrastructure/storage/saved_wifi_credential_store.dart';
 import 'package:iot_app/infrastructure/wifi/native_wifi_scanner_adapter.dart';
 import 'package:iot_app/presentation/l10n/app_strings.dart';
@@ -65,6 +66,9 @@ final class _FakeWifiScanner implements IWifiScannerService {
   List<ScannedWifiNetwork> networks;
   final List<String> openedSettingsTargets = <String>[];
   bool hotspotConnected = false;
+  bool requireWpa2HotspotPassphrase = false;
+  final List<({String ssid, String? password, bool isOpen})> hotspotConnectCalls =
+      <({String ssid, String? password, bool isOpen})>[];
 
   @override
   Future<WifiEnvironmentSnapshot> getEnvironment() async {
@@ -108,8 +112,21 @@ final class _FakeWifiScanner implements IWifiScannerService {
     required String ssid,
     String? password,
     bool isOpen = false,
-    Duration timeout = const Duration(seconds: 22),
+    Duration timeout = const Duration(seconds: 35),
   }) async {
+    hotspotConnectCalls.add((ssid: ssid, password: password, isOpen: isOpen));
+    if (requireWpa2HotspotPassphrase) {
+      final expected = ssid.toUpperCase().startsWith('GLP-')
+          ? 'glp12345'
+          : '12345678';
+      if (isOpen || password != expected) {
+        return Err(
+          ConnectionLostFailure(
+            'WPA2 specifier mismatch for "$ssid"',
+          ),
+        );
+      }
+    }
     hotspotConnected = true;
     return const Ok(null);
   }
@@ -206,6 +223,7 @@ final class _StatefulSoftApRepo implements ISoftApProvisioningRepository {
   Future<Result<void>> connectToDeviceSoftAp({
     required String softApSsid,
     String softApPassword = '',
+    WifiSecurityType? hotspotSecurityType,
   }) {
     return scanner.connectToHotspot(
       ssid: softApSsid,
@@ -1067,6 +1085,134 @@ void main() {
         expect(decodedBle['wifi_pass'], 'LocalOnlySecret');
         expect(decodedBle['pass'], 'LocalOnlySecret');
         expect(decodedBle['bind_token'], 'bt_keep_me');
+      },
+    );
+
+    test(
+      'Scenario 17: Real CompatibleSoftApHttpAdapter uses WPA2 12345678 on first attempt for VESIS-<ChipID>, retries transient post-DHCP socket readiness, and delivers bind_token',
+      () async {
+        final scanner = _FakeWifiScanner(
+          currentSsid: 'Familia beltre',
+          networks: const <ScannedWifiNetwork>[
+            ScannedWifiNetwork(
+              ssid: 'Familia beltre',
+              securityType: WifiSecurityType.wpa2,
+              is24Ghz: true,
+              isConnected: true,
+            ),
+            ScannedWifiNetwork(
+              ssid: 'VESIS-B81B05BBBC2C',
+              securityType: WifiSecurityType.wpa2,
+              is24Ghz: true,
+            ),
+          ],
+        )..requireWpa2HotspotPassphrase = true;
+
+        var deviceGetCount = 0;
+        Map<String, dynamic>? receivedApPostJson;
+
+        final softApHttp = MockClient((req) async {
+          if (req.url.host == '192.168.4.1' && req.url.path == '/device') {
+            deviceGetCount++;
+            if (deviceGetCount == 1) {
+              throw http.ClientException(
+                'Transient DHCP route settling on 192.168.4.1',
+              );
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'deviceid': 'B81B05BBBC2C',
+                'device_id': 'B81B05BBBC2C',
+                'chipid': 'B81B05BBBC2C',
+                'device_type': 'Relay-Wifi',
+                'model': 'Relay-Wifi',
+                'channel_count': 1,
+                'version': 'v0.0.10',
+                'config_state': 'unconfigured',
+                'provisioning_mode': true,
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+          if (req.url.host == '192.168.4.1' && req.url.path == '/ap') {
+            receivedApPostJson = jsonDecode(req.body) as Map<String, dynamic>;
+            return http.Response('{"error":0,"ack":"received"}', 200);
+          }
+          return http.Response('Not Found', 404);
+        });
+
+        final realSoftApAdapter = CompatibleSoftApHttpAdapter(
+          httpClient: softApHttp,
+          wifiScanner: scanner,
+          probeRetryRounds: 3,
+          probeRetryDelay: Duration.zero,
+        );
+
+        final apiClient = await _buildAuthenticatedApiClient(
+          httpClient: _standardProvisionMockHttp(
+            isDeviceConnectedToHotspotWithoutInternet: () =>
+                scanner.hotspotConnected,
+          ),
+        );
+
+        final manager = ProvisioningManager(
+          apiClient: apiClient,
+          wifiScanner: scanner,
+          credentialStore:
+              SavedWifiCredentialStore(backend: _FakeSecureBackend()),
+          diagnosticLogger: ProvisioningDiagnosticLogger(printToDebug: false),
+          strategies: <IProvisioningStrategy>[
+            SoftApProvisioningStrategy(realSoftApAdapter),
+          ],
+          onlinePollAttempts: 1,
+          onlinePollInterval: Duration.zero,
+        );
+
+        await manager.refreshWifiNetworks();
+        final res = await manager.executeProvisioning(
+          const ProvisioningRequestContext(
+            method: ProvisioningMethodId.wifiHotspot,
+            wifiSsid: 'Familia beltre',
+            wifiPassword: 'HomeSecretPassword',
+            hotspotSsid: 'VESIS-B81B05BBBC2C',
+            customDeviceName: 'led1',
+            roomName: 'Sala',
+          ),
+        );
+
+        expect(res.isOk, isTrue);
+        // Must succeed on the VERY FIRST `connectToHotspot` call with WPA2 `12345678` (`isOpen: false`)!
+        expect(scanner.hotspotConnectCalls.length, 1);
+        expect(scanner.hotspotConnectCalls.first.ssid, 'VESIS-B81B05BBBC2C');
+        expect(scanner.hotspotConnectCalls.first.password, '12345678');
+        expect(scanner.hotspotConnectCalls.first.isOpen, isFalse);
+        expect(scanner.hotspotConnected, isFalse);
+
+        // Verified transient retry succeeded on round #2 and `/ap` received full credentials + `bind_token`.
+        expect(deviceGetCount, 2);
+        expect(receivedApPostJson, isNotNull);
+        expect(receivedApPostJson!['ssid'], 'Familia beltre');
+        expect(receivedApPostJson!['password'], 'HomeSecretPassword');
+        expect(receivedApPostJson!['mqtt_broker'], '192.168.100.149');
+        expect(receivedApPostJson!['mqtt_port'], 1883);
+        expect(receivedApPostJson!['apikey'], 'api-key-B81B05BBBC2C');
+        expect(
+          receivedApPostJson!['devicekey'],
+          '0123456789abcdef0123456789abcdef',
+        );
+        expect(receivedApPostJson!['bind_token'], 'bind-tok-1');
+
+        // Also verify GLP-* SoftAP uses canonical `glp12345` WPA2 passphrase on first attempt.
+        scanner.hotspotConnectCalls.clear();
+        final glpRes = await realSoftApAdapter.connectToDeviceSoftAp(
+          softApSsid: 'GLP-CONFIG-1234',
+        );
+        expect(glpRes.isOk, isTrue);
+        expect(scanner.hotspotConnectCalls.single.password, 'glp12345');
+        expect(scanner.hotspotConnectCalls.single.isOpen, isFalse);
       },
     );
   });

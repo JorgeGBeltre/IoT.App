@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -68,7 +69,7 @@ class MainActivity : FlutterActivity() {
                 val ssid = call.argument<String>("ssid")?.trim().orEmpty()
                 val password = call.argument<String>("password")
                 val isOpen = call.argument<Boolean>("isOpen") ?: password.isNullOrEmpty()
-                val timeoutMs = call.argument<Int>("timeoutMs") ?: 22_000
+                val timeoutMs = call.argument<Int>("timeoutMs") ?: 35_000
                 connectToHotspot(ssid, password, isOpen, timeoutMs, result)
             }
             "disconnectHotspot" -> {
@@ -484,24 +485,47 @@ class MainActivity : FlutterActivity() {
             .build()
 
         val callback = object : ConnectivityManager.NetworkCallback() {
+            private fun completeWithLinkProperties(network: Network, bound: Boolean, lp: LinkProperties?) {
+                if (!responded.compareAndSet(false, true)) return
+                val (localIp, gatewayIp) = extractIpv4AndGateway(lp)
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "connected" to true,
+                            "bound" to bound,
+                            "ssid" to ssid,
+                            "localIp" to localIp,
+                            "gatewayIp" to gatewayIp
+                        )
+                    )
+                }
+            }
+
             override fun onAvailable(network: Network) {
                 val bound = cm.bindProcessToNetwork(network)
                 boundHotspotNetwork = network
                 val lp = cm.getLinkProperties(network)
-                val localIp = lp?.linkAddresses
-                    ?.mapNotNull { it.address as? Inet4Address }
-                    ?.firstOrNull { !it.isLoopbackAddress }
-                    ?.hostAddress
-                if (responded.compareAndSet(false, true)) {
-                    mainHandler.post {
-                        result.success(
-                            mapOf(
-                                "connected" to true,
-                                "bound" to bound,
-                                "ssid" to ssid,
-                                "localIp" to localIp
-                            )
-                        )
+                val (localIp, _) = extractIpv4AndGateway(lp)
+                if (localIp != null) {
+                    completeWithLinkProperties(network, bound, lp)
+                } else {
+                    // Wait briefly for DHCP IPv4 + route assignment (`onLinkPropertiesChanged`),
+                    // falling back after 1800 ms so the call never hangs if LinkProperties lags.
+                    mainHandler.postDelayed({
+                        if (!responded.get() && boundHotspotNetwork == network) {
+                            val reBound = cm.bindProcessToNetwork(network)
+                            completeWithLinkProperties(network, reBound, cm.getLinkProperties(network))
+                        }
+                    }, 1_800L)
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (boundHotspotNetwork == network && !responded.get()) {
+                    val (localIp, _) = extractIpv4AndGateway(linkProperties)
+                    if (localIp != null) {
+                        val bound = cm.bindProcessToNetwork(network)
+                        completeWithLinkProperties(network, bound, linkProperties)
                     }
                 }
             }
@@ -545,6 +569,23 @@ class MainActivity : FlutterActivity() {
                 )
             }
         }
+    }
+
+    private fun extractIpv4AndGateway(lp: LinkProperties?): Pair<String?, String?> {
+        if (lp == null) return Pair(null, null)
+        val localIp = lp.linkAddresses
+            .mapNotNull { it.address as? Inet4Address }
+            .firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+            ?.hostAddress
+        val routeGateway = lp.routes
+            .mapNotNull { it.gateway as? Inet4Address }
+            .firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress && it.hostAddress != "0.0.0.0" }
+            ?.hostAddress
+        val inferredGateway = routeGateway ?: localIp?.let { ip ->
+            val parts = ip.split('.')
+            if (parts.size == 4) "${parts[0]}.${parts[1]}.${parts[2]}.1" else null
+        }
+        return Pair(localIp, inferredGateway)
     }
 
     private fun cleanupHotspotBinding() {

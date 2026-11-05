@@ -90,6 +90,9 @@ final class BleProvisioningStrategy implements IProvisioningStrategy {
       mqttPort: (transportBundle['mqttPort'] is int)
           ? transportBundle['mqttPort'] as int
           : null,
+      bindToken:
+          (transportBundle['bind_token'] ?? transportBundle['bindToken'])
+              ?.toString(),
       apn: context.cellularApn,
     );
 
@@ -157,6 +160,7 @@ final class SoftApProvisioningStrategy implements IProvisioningStrategy {
       final assoc = await _softApRepository.connectToDeviceSoftAp(
         softApSsid: context.hotspotSsid!.trim(),
         softApPassword: context.hotspotPassword,
+        hotspotSecurityType: context.hotspotSecurityType,
       );
       if (assoc case Err(:final failure)) {
         return Err(failure);
@@ -188,6 +192,9 @@ final class SoftApProvisioningStrategy implements IProvisioningStrategy {
       mqttPort: (transportBundle['mqttPort'] is int)
           ? transportBundle['mqttPort'] as int
           : null,
+      bindToken:
+          (transportBundle['bind_token'] ?? transportBundle['bindToken'])
+              ?.toString(),
       apn: context.cellularApn,
     );
 
@@ -1417,6 +1424,19 @@ final class ProvisioningManager extends ChangeNotifier {
             'mqttPort': 1883,
           };
 
+      WifiSecurityType? effectiveHotspotSecurity = request.hotspotSecurityType;
+      if (effectiveHotspotSecurity == null &&
+          request.hotspotSsid != null &&
+          request.hotspotSsid!.trim().isNotEmpty) {
+        final targetHotspotLower = request.hotspotSsid!.trim().toLowerCase();
+        for (final net in _detectedHotspotNetworks) {
+          if (net.ssid.trim().toLowerCase() == targetHotspotLower) {
+            effectiveHotspotSecurity = net.securityType;
+            break;
+          }
+        }
+      }
+
       final enrichedRequest = ProvisioningRequestContext(
         method: request.method,
         wifiSsid: effectiveSsid,
@@ -1429,6 +1449,7 @@ final class ProvisioningManager extends ChangeNotifier {
         targetCandidate: resolvedCandidate,
         hotspotSsid: request.hotspotSsid,
         hotspotPassword: request.hotspotPassword,
+        hotspotSecurityType: effectiveHotspotSecurity,
         manualHost: request.manualHost,
         manualDeviceId: request.manualDeviceId,
         claimCode: request.claimCode,

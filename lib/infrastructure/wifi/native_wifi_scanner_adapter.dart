@@ -24,7 +24,7 @@ abstract interface class IWifiScannerService {
     required String ssid,
     String? password,
     bool isOpen = false,
-    Duration timeout = const Duration(seconds: 22),
+    Duration timeout = const Duration(seconds: 35),
   });
 
   Future<void> disconnectHotspot();
@@ -52,6 +52,10 @@ final class NativeWifiScannerAdapter implements IWifiScannerService {
 
   final MethodChannel _channel;
   final NetworkInfo? _networkInfo;
+  String? _lastBoundHotspotGatewayIp;
+
+  /// Gateway IPv4 reported by Android `LinkProperties` for the currently bound SoftAP, if any.
+  String? get lastBoundHotspotGatewayIp => _lastBoundHotspotGatewayIp;
 
   bool get _isHeadlessFlutterTest =>
       !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
@@ -285,7 +289,7 @@ final class NativeWifiScannerAdapter implements IWifiScannerService {
     required String ssid,
     String? password,
     bool isOpen = false,
-    Duration timeout = const Duration(seconds: 22),
+    Duration timeout = const Duration(seconds: 35),
   }) async {
     final trimmedSsid = ssid.trim();
     if (trimmedSsid.isEmpty) {
@@ -293,6 +297,8 @@ final class NativeWifiScannerAdapter implements IWifiScannerService {
         ValidationFailure('Selecciona o introduce la red temporal del equipo.'),
       );
     }
+
+    _lastBoundHotspotGatewayIp = null;
 
     if (!kIsWeb && !_isHeadlessFlutterTest && Platform.isAndroid) {
       try {
@@ -307,7 +313,15 @@ final class NativeWifiScannerAdapter implements IWifiScannerService {
         );
         if (raw != null) {
           if (raw['connected'] == true) {
-            await Future<void>.delayed(const Duration(milliseconds: 500));
+            final gw = raw['gatewayIp']?.toString().trim();
+            if (gw != null && gw.isNotEmpty) {
+              _lastBoundHotspotGatewayIp = gw;
+            }
+            final hasIpv4 =
+                raw['localIp']?.toString().trim().isNotEmpty == true;
+            await Future<void>.delayed(
+              Duration(milliseconds: hasIpv4 ? 250 : 500),
+            );
             return const Ok(null);
           }
           if (raw['legacyFallback'] != true) {
@@ -365,6 +379,7 @@ final class NativeWifiScannerAdapter implements IWifiScannerService {
 
   @override
   Future<void> disconnectHotspot() async {
+    _lastBoundHotspotGatewayIp = null;
     if (kIsWeb || _isHeadlessFlutterTest) return;
     if (Platform.isAndroid) {
       try {

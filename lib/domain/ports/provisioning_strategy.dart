@@ -46,6 +46,7 @@ final class ProvisioningRequestContext {
     this.targetCandidate,
     this.hotspotSsid,
     this.hotspotPassword = '',
+    this.hotspotSecurityType,
     this.manualHost,
     this.manualDeviceId,
     this.claimCode,
@@ -63,6 +64,7 @@ final class ProvisioningRequestContext {
   final DiscoveredCandidate? targetCandidate;
   final String? hotspotSsid;
   final String hotspotPassword;
+  final WifiSecurityType? hotspotSecurityType;
   final String? manualHost;
   final String? manualDeviceId;
   final String? claimCode;

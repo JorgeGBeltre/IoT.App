@@ -12,6 +12,7 @@ final class ProvisioningCredentials {
     this.apn,
     this.mqttHost,
     this.mqttPort,
+    this.bindToken,
   });
 
   final String ssid;
@@ -24,6 +25,7 @@ final class ProvisioningCredentials {
   final String? apn;
   final String? mqttHost;
   final int? mqttPort;
+  final String? bindToken;
 
   Map<String, dynamic> toBleOrSoftApJson() {
     final map = <String, dynamic>{
@@ -34,6 +36,9 @@ final class ProvisioningCredentials {
       'serverName': serverName,
       'port': serverPort,
     };
+    if (bindToken != null && bindToken!.trim().isNotEmpty) {
+      map['bind_token'] = bindToken!.trim();
+    }
     if (apn != null && apn!.trim().isNotEmpty) {
       map['apn'] = apn!.trim();
     }
