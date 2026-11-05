@@ -1,4 +1,5 @@
 import '../../core/result/result.dart';
+import '../entities/device_configuration_state.dart';
 import '../entities/discovered_candidate.dart';
 import '../entities/platform_device.dart';
 import '../entities/wifi_network_entities.dart';
@@ -32,7 +33,7 @@ enum ProvisioningMethodId {
 }
 
 /// Input context passed to an [IProvisioningStrategy] execution.
-/// Never persist [wifiPassword] after the session finishes.
+/// Never persist [wifiPassword] or [cellularApnPassword] after the session finishes.
 final class ProvisioningRequestContext {
   const ProvisioningRequestContext({
     required this.method,
@@ -51,6 +52,11 @@ final class ProvisioningRequestContext {
     this.manualDeviceId,
     this.claimCode,
     this.cellularApn,
+    this.cellularApnUser,
+    this.cellularApnPassword,
+    this.emergencyPhone,
+    this.credentialMode,
+    this.deviceFamily,
   });
 
   final ProvisioningMethodId method;
@@ -69,10 +75,15 @@ final class ProvisioningRequestContext {
   final String? manualDeviceId;
   final String? claimCode;
   final String? cellularApn;
+  final String? cellularApnUser;
+  final String? cellularApnPassword;
+  final String? emergencyPhone;
+  final DeviceCredentialMode? credentialMode;
+  final DeviceFamilyId? deviceFamily;
 
   @override
   String toString() =>
-      'ProvisioningRequestContext(method: $method, ssid: $wifiSsid, secrets: [REDACTED])';
+      'ProvisioningRequestContext(method: $method, mode: ${credentialMode?.wireValue ?? "auto"}, ssid: $wifiSsid, apn: ${cellularApn ?? "none"}, secrets: [REDACTED])';
 }
 
 /// Standardized outcome returned by [IProvisioningStrategy] / `ProvisioningManager`.

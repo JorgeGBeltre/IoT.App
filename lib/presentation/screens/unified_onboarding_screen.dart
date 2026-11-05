@@ -41,6 +41,10 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
   late ProvisioningMethodId _selectedMethod;
   final TextEditingController _wifiSsidCtrl = TextEditingController();
   final TextEditingController _wifiPassCtrl = TextEditingController();
+  final TextEditingController _apnCtrl = TextEditingController();
+  final TextEditingController _apnUserCtrl = TextEditingController();
+  final TextEditingController _apnPassCtrl = TextEditingController();
+  final TextEditingController _emergencyPhoneCtrl = TextEditingController();
   final TextEditingController _hotspotSsidCtrl = TextEditingController();
   final TextEditingController _manualIdCtrl = TextEditingController();
   final TextEditingController _claimSecretCtrl = TextEditingController();
@@ -54,6 +58,11 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
   bool _manualWifiEntryExpanded = false;
   bool _showAllWifiNetworks = false;
   bool _manualMethodOverrideOpen = false;
+  bool _manualCredentialOverrideOpen = false;
+  bool _forceSoftApAdoptOnly = false;
+  bool _apnAuthExpanded = false;
+  bool _obscureApnPassword = true;
+  bool _includeOptionalWifiFallback = false;
   bool _editingSavedPassword = false;
   bool _obscurePassword = true;
   bool _runningFlow = false;
@@ -77,6 +86,10 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
     WidgetsBinding.instance.removeObserver(this);
     _wifiSsidCtrl.dispose();
     _wifiPassCtrl.dispose();
+    _apnCtrl.dispose();
+    _apnUserCtrl.dispose();
+    _apnPassCtrl.dispose();
+    _emergencyPhoneCtrl.dispose();
     _hotspotSsidCtrl.dispose();
     _manualIdCtrl.dispose();
     _claimSecretCtrl.dispose();
@@ -107,6 +120,8 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
 
     final mgr = widget.provisioningManager;
     setState(() {
+      _manualCredentialOverrideOpen = false;
+      _forceSoftApAdoptOnly = false;
       if (mgr.activeCandidate != null) {
         _pickedCandidate = mgr.activeCandidate;
         _selectedMethod = mgr.recommendedMethod;
@@ -115,6 +130,18 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
             mgr.detectedHotspotNetworks.isNotEmpty) {
           _hotspotSsidCtrl.text = mgr.detectedHotspotNetworks.first.ssid;
         }
+      }
+      final detectedApn = mgr.activeInspection?.configuredApn;
+      if (detectedApn != null &&
+          detectedApn.isNotEmpty &&
+          _apnCtrl.text.trim().isEmpty) {
+        _apnCtrl.text = detectedApn;
+      }
+      final detectedPhone = mgr.activeInspection?.emergencyPhone;
+      if (detectedPhone != null &&
+          detectedPhone.isNotEmpty &&
+          _emergencyPhoneCtrl.text.trim().isEmpty) {
+        _emergencyPhoneCtrl.text = detectedPhone;
       }
     });
 
@@ -220,13 +247,81 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
       _selectedSecurity.isProtected &&
       !_editingSavedPassword;
 
+  DeviceFamilyId get _effectiveDeviceFamily {
+    final mgr = widget.provisioningManager;
+    final fromCandidate = _pickedCandidate?.inspection?.deviceFamily ??
+        mgr.activeInspection?.deviceFamily;
+    if (fromCandidate != null && fromCandidate != DeviceFamilyId.unknown) {
+      return fromCandidate;
+    }
+    final hotspotText = _hotspotSsidCtrl.text.trim();
+    if (hotspotText.isNotEmpty) {
+      final byHotspot = DeviceFamilyId.resolve(candidateNameOrSsid: hotspotText);
+      if (byHotspot != DeviceFamilyId.unknown) {
+        return byHotspot;
+      }
+    }
+    final candidate = _pickedCandidate ?? mgr.activeCandidate;
+    if (candidate != null) {
+      return DeviceFamilyId.resolve(
+        model: candidate.model,
+        candidateNameOrSsid: candidate.displayName,
+      );
+    }
+    return DeviceFamilyId.unknown;
+  }
+
+  DeviceCredentialMode get _effectiveCredentialMode {
+    if (_selectedMethod == ProvisioningMethodId.smartConfigBroadcast) {
+      return DeviceCredentialMode.wifi;
+    }
+    if (_selectedMethod == ProvisioningMethodId.localNetworkSync ||
+        _selectedMethod == ProvisioningMethodId.manualClaimCode) {
+      return DeviceCredentialMode.adoptOnly;
+    }
+    if (_selectedMethod == ProvisioningMethodId.wifiHotspot &&
+        _forceSoftApAdoptOnly) {
+      return DeviceCredentialMode.adoptOnly;
+    }
+    final mgr = widget.provisioningManager;
+    final inspected = _pickedCandidate?.inspection?.credentialMode ??
+        mgr.activeInspection?.credentialMode;
+    final family = _effectiveDeviceFamily;
+    if (inspected == DeviceCredentialMode.adoptOnly &&
+        _manualCredentialOverrideOpen) {
+      return family.isCellularCapable
+          ? DeviceCredentialMode.apn
+          : DeviceCredentialMode.wifi;
+    }
+    if (inspected != null) {
+      if (_selectedMethod == ProvisioningMethodId.wifiHotspot &&
+          family.isCellularCapable &&
+          inspected == DeviceCredentialMode.wifi) {
+        return DeviceCredentialMode.apn;
+      }
+      return inspected;
+    }
+    if (_selectedMethod == ProvisioningMethodId.wifiHotspot &&
+        family.isCellularCapable) {
+      return DeviceCredentialMode.apn;
+    }
+    return DeviceCredentialMode.wifi;
+  }
+
   Future<void> _startProvisioning() async {
     final mgr = widget.provisioningManager;
     if (mgr.isBusy) return;
 
     setState(() => _runningFlow = true);
 
-    final effectivePassword = _selectedSecurity == WifiSecurityType.open
+    final credMode = _effectiveCredentialMode;
+    final family = _effectiveDeviceFamily;
+    final includeWifi = credMode.requiresWifi ||
+        _selectedMethod == ProvisioningMethodId.smartConfigBroadcast ||
+        _includeOptionalWifiFallback;
+
+    final effectivePassword = !includeWifi ||
+            _selectedSecurity == WifiSecurityType.open
         ? ''
         : (_hasUsableSavedCredential && _wifiPassCtrl.text.isEmpty
             ? _resolvedSavedCredential!.password
@@ -252,11 +347,11 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
 
     final req = ProvisioningRequestContext(
       method: _selectedMethod,
-      wifiSsid: _wifiSsidCtrl.text.trim(),
+      wifiSsid: includeWifi ? _wifiSsidCtrl.text.trim() : '',
       wifiPassword: effectivePassword,
-      wifiSecurityType: _selectedSecurity,
-      wifiBssid: _selectedBssid,
-      isHiddenWifi: _isHiddenWifi,
+      wifiSecurityType: includeWifi ? _selectedSecurity : null,
+      wifiBssid: includeWifi ? _selectedBssid : null,
+      isHiddenWifi: includeWifi && _isHiddenWifi,
       customDeviceName: _deviceNameCtrl.text.trim().isEmpty
           ? null
           : _deviceNameCtrl.text.trim(),
@@ -270,10 +365,22 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
       claimCode: _claimSecretCtrl.text.trim().isEmpty
           ? null
           : _claimSecretCtrl.text.trim(),
+      cellularApn:
+          _apnCtrl.text.trim().isEmpty ? null : _apnCtrl.text.trim(),
+      cellularApnUser:
+          _apnUserCtrl.text.trim().isEmpty ? null : _apnUserCtrl.text.trim(),
+      cellularApnPassword:
+          _apnPassCtrl.text.isEmpty ? null : _apnPassCtrl.text,
+      emergencyPhone: _emergencyPhoneCtrl.text.trim().isEmpty
+          ? null
+          : _emergencyPhoneCtrl.text.trim(),
+      credentialMode: credMode,
+      deviceFamily: family != DeviceFamilyId.unknown ? family : null,
     );
 
     final res = await mgr.executeProvisioning(req);
     _wifiPassCtrl.clear();
+    _apnPassCtrl.clear();
 
     if (res.isOk) {
       widget.platformFleetController.upsertDevice(res.valueOrNull!.device);
@@ -678,15 +785,25 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              if (_selectedMethod !=
-                  ProvisioningMethodId.manualClaimCode) ...<Widget>[
-                _buildWifiNetworkSelectionSection(context, lang),
-                const SizedBox(height: AppTokens.spaceMd),
-              ],
               if (_selectedMethod ==
                   ProvisioningMethodId.wifiHotspot) ...<Widget>[
                 _buildHotspotPickerField(context, es),
                 const SizedBox(height: AppTokens.spaceMd),
+              ],
+              if (_selectedMethod != ProvisioningMethodId.manualClaimCode &&
+                  _selectedMethod !=
+                      ProvisioningMethodId.localNetworkSync) ...<Widget>[
+                if (_effectiveCredentialMode ==
+                    DeviceCredentialMode.adoptOnly) ...<Widget>[
+                  _buildDirectAdoptionSection(context, lang),
+                  const SizedBox(height: AppTokens.spaceMd),
+                ] else if (_effectiveCredentialMode.requiresApn) ...<Widget>[
+                  _buildCellularApnSection(context, lang),
+                  const SizedBox(height: AppTokens.spaceMd),
+                ] else ...<Widget>[
+                  _buildWifiNetworkSelectionSection(context, lang),
+                  const SizedBox(height: AppTokens.spaceMd),
+                ],
               ],
               if (_selectedMethod ==
                   ProvisioningMethodId.manualClaimCode) ...<Widget>[
@@ -753,14 +870,22 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
                   key: const Key('onboarding_start_btn'),
                   onPressed: _startProvisioning,
                   icon: Icon(
-                    _hasUsableSavedCredential
-                        ? Icons.check_circle_outline_rounded
-                        : Icons.radar_rounded,
+                    _effectiveCredentialMode == DeviceCredentialMode.adoptOnly
+                        ? Icons.verified_outlined
+                        : _effectiveCredentialMode.requiresApn
+                            ? Icons.cell_tower_rounded
+                            : (_hasUsableSavedCredential
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.radar_rounded),
                   ),
                   label: Text(
-                    _hasUsableSavedCredential
-                        ? (es ? 'Continuar' : 'Continue')
-                        : (es ? 'Iniciar vinculación' : 'Start Pairing'),
+                    _effectiveCredentialMode == DeviceCredentialMode.adoptOnly
+                        ? (es ? 'Vincular a mi cuenta' : 'Link to my account')
+                        : _effectiveCredentialMode.requiresApn
+                            ? (es ? 'Configurar y vincular' : 'Configure & Link')
+                            : (_hasUsableSavedCredential
+                                ? (es ? 'Continuar' : 'Continue')
+                                : (es ? 'Iniciar vinculación' : 'Start Pairing')),
                   ),
                 ),
               ),
@@ -922,19 +1047,39 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
           DeviceOnboardingCase.caseAUnconfiguredAutoQuickPair;
       final isCaseC =
           onboardingCase == DeviceOnboardingCase.caseCDisconnectedRecovery;
+      final family = _effectiveDeviceFamily;
+      final credMode = _effectiveCredentialMode;
+      final familyIcon = switch (family) {
+        DeviceFamilyId.gpsEsp32 ||
+        DeviceFamilyId.gpsEsp8266 =>
+          Icons.gps_fixed_rounded,
+        DeviceFamilyId.glpPressure => Icons.propane_tank_outlined,
+        DeviceFamilyId.toourIot ||
+        DeviceFamilyId.fligoIot =>
+          Icons.contactless_rounded,
+        _ => Icons.power_settings_new_rounded,
+      };
 
       final badgeColor = isCaseC ? p.statusWarning : p.statusOnline;
-      final subtitleText = isCaseA
+      final subtitleText = credMode == DeviceCredentialMode.adoptOnly
           ? (es
-              ? 'Nuevo dispositivo sin Wi-Fi • Emparejamiento rápido activado automáticamente'
-              : 'New unconfigured device • Quick Pairing enabled automatically')
-          : isCaseC
+              ? 'Conectividad lista${inspection?.configuredApn != null ? " (${inspection!.configuredApn})" : ""} • Listo para adoptar en tu cuenta'
+              : 'Connectivity ready${inspection?.configuredApn != null ? " (${inspection!.configuredApn})" : ""} • Ready to adopt into your account')
+          : credMode.requiresApn
               ? (es
-                  ? 'Con red previa (${inspection?.configuredSsid ?? "sin conexión"}) • Recuperación de red lista sin restablecer de fábrica'
-                  : 'Previously configured (${inspection?.configuredSsid ?? "offline"}) • Guided recovery without factory reset')
-              : (es
-                  ? 'Dispositivo configurado detectado • Elige cómo actualizar su red'
-                  : 'Configured device detected • Choose how to update its network');
+                  ? 'Equipo con módem celular detectado • Configura el APN del operador móvil'
+                  : 'Cellular device detected • Configure your mobile carrier APN')
+              : isCaseA
+                  ? (es
+                      ? 'Nuevo dispositivo sin Wi-Fi • Emparejamiento rápido activado automáticamente'
+                      : 'New unconfigured device • Quick Pairing enabled automatically')
+                  : isCaseC
+                      ? (es
+                          ? 'Con red previa (${inspection?.configuredSsid ?? "sin conexión"}) • Recuperación de red lista sin restablecer de fábrica'
+                          : 'Previously configured (${inspection?.configuredSsid ?? "offline"}) • Guided recovery without factory reset')
+                      : (es
+                          ? 'Dispositivo configurado detectado • Elige cómo actualizar su red'
+                          : 'Configured device detected • Choose how to update its network');
 
       return Container(
         key: const Key('onboarding_detected_device_card'),
@@ -961,7 +1106,7 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
                     borderRadius: BorderRadius.circular(AppTokens.radiusMd),
                   ),
                   child: Icon(
-                    Icons.power_settings_new_rounded,
+                    familyIcon,
                     color: p.brandPrimary,
                   ),
                 ),
@@ -986,6 +1131,22 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
                           color: p.textPrimary,
                         ),
                       ),
+                      if (family != DeviceFamilyId.unknown)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            PresentationLabels.deviceFamilyLabel(
+                              family,
+                              language: lang,
+                            ),
+                            key: const Key('onboarding_device_family_label'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: p.brandPrimary,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -1056,6 +1217,303 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildDirectAdoptionSection(
+    BuildContext context,
+    AppLanguage lang,
+  ) {
+    final p = context.palette;
+    final es = lang == AppLanguage.es;
+    final inspection = _pickedCandidate?.inspection ??
+        widget.provisioningManager.activeInspection;
+    final detectedApn = inspection?.configuredApn;
+    final detectedSsid = inspection?.configuredSsid;
+    final isSoftApOverride =
+        _selectedMethod == ProvisioningMethodId.wifiHotspot &&
+            _forceSoftApAdoptOnly;
+
+    final detailLine = (detectedApn != null && detectedApn.isNotEmpty)
+        ? (es
+            ? 'APN detectado automáticamente: $detectedApn'
+            : 'Auto-detected APN: $detectedApn')
+        : (detectedSsid != null && detectedSsid.isNotEmpty)
+            ? (es
+                ? 'Conectado a la red: $detectedSsid'
+                : 'Connected to network: $detectedSsid')
+            : (es
+                ? 'El equipo ya cuenta con conexión activa y solo necesita asociarse a tu cuenta.'
+                : 'The device already has active connectivity and only needs to be linked to your account.');
+
+    return Container(
+      key: const Key('onboarding_adopt_only_card'),
+      padding: const EdgeInsets.all(AppTokens.spaceMd),
+      decoration: BoxDecoration(
+        color: p.statusOnline.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+        border: Border.all(color: p.statusOnline.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.verified_rounded, size: 20, color: p.statusOnline),
+              const SizedBox(width: AppTokens.spaceSm),
+              Expanded(
+                child: Text(
+                  es
+                      ? 'Listo para adoptar en tu cuenta'
+                      : 'Ready to adopt into your account',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                    color: p.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            detailLine,
+            style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+          ),
+          const SizedBox(height: AppTokens.spaceXs),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: const Key('onboarding_manual_cred_override_btn'),
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => setState(() {
+                if (isSoftApOverride) {
+                  _forceSoftApAdoptOnly = false;
+                } else {
+                  _manualCredentialOverrideOpen = true;
+                }
+              }),
+              child: Text(
+                es
+                    ? 'Configurar APN o Wi-Fi manualmente'
+                    : 'Configure APN or Wi-Fi manually',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCellularApnSection(
+    BuildContext context,
+    AppLanguage lang,
+  ) {
+    final p = context.palette;
+    final es = lang == AppLanguage.es;
+    final family = _effectiveDeviceFamily;
+    final inspection = _pickedCandidate?.inspection ??
+        widget.provisioningManager.activeInspection;
+    final supportsWifi = inspection?.supportsWifi ?? true;
+    final needsBoth =
+        _effectiveCredentialMode == DeviceCredentialMode.wifiAndApn;
+    final showEmergencyPhone = family == DeviceFamilyId.gpsEsp32 ||
+        family == DeviceFamilyId.gpsEsp8266;
+
+    const carrierPresets = <({String keyId, String label, String apn})>[
+      (keyId: 'claro', label: 'Claro', apn: 'internet.claro.com.do'),
+      (keyId: 'altice', label: 'Altice', apn: 'internet.altice.com.do'),
+      (keyId: 'viva', label: 'Viva', apn: 'data.viva.com.do'),
+    ];
+
+    return Column(
+      key: const Key('onboarding_apn_section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Icon(Icons.cell_tower_rounded, size: 20, color: p.brandPrimary),
+            const SizedBox(width: AppTokens.spaceSm),
+            Expanded(
+              child: Text(
+                es
+                    ? 'Configuración de red celular (APN)'
+                    : 'Cellular network setup (APN)',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: p.textPrimary,
+                ),
+              ),
+            ),
+            if (_manualCredentialOverrideOpen)
+              TextButton(
+                onPressed: () =>
+                    setState(() => _manualCredentialOverrideOpen = false),
+                child: Text(es ? 'Usar automático' : 'Use auto'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          es
+              ? 'Selecciona tu operador móvil o escribe el APN de la tarjeta SIM.'
+              : 'Choose your mobile carrier or enter the SIM card APN.',
+          style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        Wrap(
+          spacing: AppTokens.spaceSm,
+          runSpacing: AppTokens.spaceXs,
+          children: <Widget>[
+            for (final preset in carrierPresets)
+              ChoiceChip(
+                key: Key('onboarding_apn_chip_${preset.keyId}'),
+                label: Text(preset.label),
+                selected: _apnCtrl.text.trim().toLowerCase() == preset.apn,
+                onSelected: (_) => setState(() => _apnCtrl.text = preset.apn),
+              ),
+            if (_selectedMethod == ProvisioningMethodId.wifiHotspot)
+              ActionChip(
+                key: const Key('onboarding_softap_adopt_only_chip'),
+                avatar: Icon(
+                  Icons.verified_outlined,
+                  size: 16,
+                  color: p.statusOnline,
+                ),
+                label: Text(
+                  es ? 'Ya tiene APN automático' : 'Auto-APN ready',
+                ),
+                onPressed: () => setState(() => _forceSoftApAdoptOnly = true),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        TextField(
+          key: const Key('onboarding_apn_field'),
+          controller: _apnCtrl,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: es
+                ? 'APN del operador (ej. internet.claro.com.do)'
+                : 'Carrier APN (e.g. internet.claro.com.do)',
+            prefixIcon: const Icon(Icons.sim_card_outlined),
+          ),
+        ),
+        const SizedBox(height: AppTokens.spaceXs),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const Key('onboarding_apn_auth_toggle'),
+            style: TextButton.styleFrom(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () =>
+                setState(() => _apnAuthExpanded = !_apnAuthExpanded),
+            icon: Icon(
+              _apnAuthExpanded
+                  ? Icons.expand_less_rounded
+                  : Icons.expand_more_rounded,
+              size: 18,
+            ),
+            label: Text(
+              es
+                  ? 'Usuario y contraseña APN (opcional)'
+                  : 'APN username & password (optional)',
+              style: const TextStyle(fontSize: 12.5),
+            ),
+          ),
+        ),
+        if (_apnAuthExpanded) ...<Widget>[
+          const SizedBox(height: AppTokens.spaceXs),
+          TextField(
+            key: const Key('onboarding_apn_user_field'),
+            controller: _apnUserCtrl,
+            decoration: InputDecoration(
+              labelText: es ? 'Usuario APN (opcional)' : 'APN username',
+              prefixIcon: const Icon(Icons.person_outline_rounded),
+            ),
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          TextField(
+            key: const Key('onboarding_apn_pass_field'),
+            controller: _apnPassCtrl,
+            obscureText: _obscureApnPassword,
+            decoration: InputDecoration(
+              labelText: es ? 'Contraseña APN (opcional)' : 'APN password',
+              prefixIcon: const Icon(Icons.lock_outline_rounded),
+              suffixIcon: IconButton(
+                onPressed: () => setState(
+                  () => _obscureApnPassword = !_obscureApnPassword,
+                ),
+                icon: Icon(
+                  _obscureApnPassword
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+              ),
+            ),
+          ),
+        ],
+        if (showEmergencyPhone) ...<Widget>[
+          const SizedBox(height: AppTokens.spaceSm),
+          TextField(
+            key: const Key('onboarding_emergency_phone_field'),
+            controller: _emergencyPhoneCtrl,
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              labelText: es
+                  ? 'Teléfono de alertas / SMS (opcional)'
+                  : 'Alert / SMS phone number (optional)',
+              prefixIcon: const Icon(Icons.phone_outlined),
+            ),
+          ),
+        ],
+        if (needsBoth) ...<Widget>[
+          const SizedBox(height: AppTokens.spaceMd),
+          _buildWifiNetworkSelectionSection(context, lang),
+        ] else if (supportsWifi) ...<Widget>[
+          const SizedBox(height: AppTokens.spaceXs),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('onboarding_optional_wifi_toggle'),
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => setState(
+                () => _includeOptionalWifiFallback =
+                    !_includeOptionalWifiFallback,
+              ),
+              icon: Icon(
+                _includeOptionalWifiFallback
+                    ? Icons.check_box_rounded
+                    : Icons.check_box_outline_blank_rounded,
+                size: 18,
+              ),
+              label: Text(
+                es
+                    ? 'Agregar red Wi-Fi de respaldo (opcional)'
+                    : 'Add backup Wi-Fi network (optional)',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ),
+          ),
+          if (_includeOptionalWifiFallback) ...<Widget>[
+            const SizedBox(height: AppTokens.spaceSm),
+            _buildWifiNetworkSelectionSection(context, lang),
+          ],
+        ],
+      ],
     );
   }
 

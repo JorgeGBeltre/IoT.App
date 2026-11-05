@@ -94,6 +94,9 @@ final class BleProvisioningStrategy implements IProvisioningStrategy {
           (transportBundle['bind_token'] ?? transportBundle['bindToken'])
               ?.toString(),
       apn: context.cellularApn,
+      apnUser: context.cellularApnUser,
+      apnPassword: context.cellularApnPassword,
+      emergencyPhone: context.emergencyPhone,
     );
 
     onStageChanged(OnboardingVisualStage.sendingCredentials, candidate: target);
@@ -178,6 +181,17 @@ final class SoftApProvisioningStrategy implements IProvisioningStrategy {
     onStageChanged(OnboardingVisualStage.deviceFound, candidate: candidate);
     onStageChanged(OnboardingVisualStage.configuringWifi, candidate: candidate);
 
+    if (candidate.inspection?.credentialMode == DeviceCredentialMode.apn &&
+        (context.cellularApn == null || context.cellularApn!.trim().isEmpty) &&
+        context.wifiSsid.trim().isEmpty) {
+      await _softApRepository.restoreHomeWifiConnection();
+      return const Err(
+        ValidationFailure(
+          'Ingresa o selecciona el APN del operador celular para configurar este dispositivo.',
+        ),
+      );
+    }
+
     final creds = ProvisioningCredentials(
       ssid: context.wifiSsid,
       password: context.wifiPassword,
@@ -196,6 +210,9 @@ final class SoftApProvisioningStrategy implements IProvisioningStrategy {
           (transportBundle['bind_token'] ?? transportBundle['bindToken'])
               ?.toString(),
       apn: context.cellularApn,
+      apnUser: context.cellularApnUser,
+      apnPassword: context.cellularApnPassword,
+      emergencyPhone: context.emergencyPhone,
     );
 
     onStageChanged(
@@ -819,7 +836,8 @@ final class ProvisioningManager extends ChangeNotifier {
         requestPermissionsIfNeeded: requestPermissions,
       );
       if (_cancelled) return;
-      if (_machineState == ProvisioningMachineState.wifiDisabled) {
+      if (_machineState == ProvisioningMachineState.wifiDisabled &&
+          _wifiEnvironment?.bluetoothEnabled != true) {
         return;
       }
 
@@ -861,7 +879,11 @@ final class ProvisioningManager extends ChangeNotifier {
 
     final env = await _wifiScanner.getEnvironment();
     _wifiEnvironment = env;
-    if (!env.wifiEnabled) {
+    final bleStrategy = _strategiesByMethod[ProvisioningMethodId.bleQuickPair];
+    final lanStrategy =
+        _strategiesByMethod[ProvisioningMethodId.localNetworkSync];
+
+    if (!env.wifiEnabled && (!env.bluetoothEnabled || bleStrategy == null)) {
       _lastFailure = const WifiDisabledFailure(
         'El Wi-Fi está desactivado en tu teléfono.',
         recoveryHint: 'Activa el Wi-Fi para configurar el dispositivo.',
@@ -869,10 +891,6 @@ final class ProvisioningManager extends ChangeNotifier {
       _setMachineState(ProvisioningMachineState.wifiDisabled);
       return;
     }
-
-    final bleStrategy = _strategiesByMethod[ProvisioningMethodId.bleQuickPair];
-    final lanStrategy =
-        _strategiesByMethod[ProvisioningMethodId.localNetworkSync];
 
     final mergedCandidates = <DiscoveredCandidate>[];
     AppFailure? bleFailure;
@@ -895,7 +913,10 @@ final class ProvisioningManager extends ChangeNotifier {
     }
 
     // If no BLE candidate yet, check LAN discovery & detected SoftAP hotspots
-    if (mergedCandidates.isEmpty && lanStrategy != null && !_cancelled) {
+    if (mergedCandidates.isEmpty &&
+        env.wifiEnabled &&
+        lanStrategy != null &&
+        !_cancelled) {
       final lanTimeout = timeout > const Duration(seconds: 2)
           ? const Duration(seconds: 2)
           : timeout;
@@ -905,30 +926,43 @@ final class ProvisioningManager extends ChangeNotifier {
       }
     }
 
-    if (mergedCandidates.isEmpty && _detectedHotspotNetworks.isNotEmpty) {
+    if (mergedCandidates.isEmpty &&
+        env.wifiEnabled &&
+        _detectedHotspotNetworks.isNotEmpty) {
       for (final ap in _detectedHotspotNetworks) {
         final chipId = ap.extractedHotspotChipId ?? ap.ssid;
+        final softApFamily =
+            DeviceFamilyId.resolve(candidateNameOrSsid: ap.ssid);
         mergedCandidates.add(
           DiscoveredCandidate(
             id: chipId,
             displayName: PresentationLabels.sanitizeCandidateName(
               ap.ssid,
               chipId,
+              family: softApFamily,
             ),
             transport: CandidateTransport.softAp,
             rssi: ap.rssi,
             macOrBssid: ap.bssid,
-            model: BleGattProvisioningAdapter.inferModelFromAdvertisement(
-              ap.ssid,
-              const <String>{},
-            ),
-            inspection: const DeviceStateInspection(
+            model: softApFamily != DeviceFamilyId.unknown
+                ? softApFamily.canonicalModel
+                : BleGattProvisioningAdapter.inferModelFromAdvertisement(
+                    ap.ssid,
+                    const <String>{},
+                  ),
+            inspection: DeviceStateInspection(
               status: DeviceConfigurationStatus.provisioningMode,
+              deviceFamily: softApFamily,
+              deviceCode: softApFamily.code,
+              credentialMode: softApFamily.isCellularCapable
+                  ? DeviceCredentialMode.apn
+                  : DeviceCredentialMode.wifi,
+              supportsApn: softApFamily.isCellularCapable,
+              accountBound: false,
               inProvisioningMode: true,
-              compatibleMethods: <ProvisioningMethodId>[
-                ProvisioningMethodId.wifiHotspot,
-                ProvisioningMethodId.bleQuickPair,
-              ],
+              compatibleMethods: DeviceStateInspection.resolveCompatibleMethods(
+                family: softApFamily,
+              ),
             ),
           ),
         );
@@ -938,6 +972,14 @@ final class ProvisioningManager extends ChangeNotifier {
     if (_cancelled) return;
 
     if (mergedCandidates.isEmpty) {
+      if (!env.wifiEnabled) {
+        _lastFailure = const WifiDisabledFailure(
+          'El Wi-Fi está desactivado en tu teléfono.',
+          recoveryHint: 'Activa el Wi-Fi para configurar el dispositivo.',
+        );
+        _setMachineState(ProvisioningMachineState.wifiDisabled);
+        return;
+      }
       if (bleFailure is BluetoothDisabledFailure) {
         _lastFailure = bleFailure;
         _setMachineState(ProvisioningMachineState.bluetoothDisabled);
@@ -978,19 +1020,30 @@ final class ProvisioningManager extends ChangeNotifier {
     _setMachineState(ProvisioningMachineState.checkingConfiguration);
 
     var inspection = primary.inspection;
-    // Perform explicit GATT `0014` state query when inspection wasn't in advertisement
-    // or when device reports stored credentials (so we retrieve `configured_ssid` & `last_wifi_error`)
+    // Perform explicit GATT `0014`/`26a9` state query when inspection wasn't in advertisement,
+    // when the device is cellular-capable (to retrieve auto-detected `apn` & `credential_mode`),
+    // or when device reports stored credentials (`configured_ssid` & `last_wifi_error`).
     if (primary.transport == CandidateTransport.bleGatt &&
         bleStrategy is BleProvisioningStrategy) {
       final repo = bleStrategy.bleRepository;
       if (repo case final IBleConfigurationInspector inspector
           when inspection == null ||
+              inspection.deviceFamily.isCellularCapable ||
               inspection.status != DeviceConfigurationStatus.unconfigured) {
         final inspectRes =
             await inspector.inspectCandidateConfiguration(primary);
         if (inspectRes case Ok(:final value)) {
           inspection = value;
-          primary = primary.copyWith(inspection: value);
+          final resolvedModel = (value.deviceFamily != DeviceFamilyId.unknown &&
+                  (primary.model == null ||
+                      primary.model!.isEmpty ||
+                      primary.model == 'Smart Switch'))
+              ? value.deviceFamily.canonicalModel
+              : primary.model;
+          primary = primary.copyWith(
+            model: resolvedModel,
+            inspection: value,
+          );
           _activeCandidate = primary;
           _candidates = <DiscoveredCandidate>[
             primary,
@@ -1000,17 +1053,40 @@ final class ProvisioningManager extends ChangeNotifier {
       }
     }
 
+    final fallbackFamily = DeviceFamilyId.resolve(
+      model: primary.model,
+      candidateNameOrSsid: primary.displayName,
+    );
     inspection ??= DeviceStateInspection(
       status: primary.transport == CandidateTransport.bleGatt
           ? DeviceConfigurationStatus.unconfigured
           : DeviceConfigurationStatus.unknown,
+      deviceFamily: fallbackFamily,
+      deviceCode: fallbackFamily.code,
+      credentialMode: fallbackFamily.isCellularCapable
+          ? DeviceCredentialMode.apn
+          : DeviceCredentialMode.wifi,
       hasWifiCredentials:
           primary.transport == CandidateTransport.bleGatt ? false : null,
+      supportsApn: fallbackFamily.isCellularCapable,
       inProvisioningMode: true,
       compatibleMethods: DeviceStateInspection.resolveCompatibleMethods(
         model: primary.model,
+        family: fallbackFamily,
       ),
     );
+
+    if (!env.wifiEnabled && inspection.credentialMode.requiresWifi) {
+      _lastFailure = const WifiDisabledFailure(
+        'El Wi-Fi está desactivado en tu teléfono.',
+        recoveryHint: 'Activa el Wi-Fi para configurar el dispositivo.',
+      );
+      _setMachineState(ProvisioningMachineState.wifiDisabled);
+      return;
+    }
+    if (!env.wifiEnabled && !inspection.credentialMode.requiresWifi) {
+      _lastFailure = null;
+    }
     _activeInspection = inspection;
 
     switch (inspection.onboardingCase) {
@@ -1204,11 +1280,69 @@ final class ProvisioningManager extends ChangeNotifier {
         );
       }
 
-      // Resolve Wi-Fi SSID & remembered encrypted password when applicable
+      // Determine candidate & dynamic credential mode (`wifi` | `apn` | `adopt_only` | `wifi_and_apn`)
+      final inferredHotspotFamily = (request.hotspotSsid != null &&
+              request.hotspotSsid!.trim().isNotEmpty)
+          ? DeviceFamilyId.resolve(
+              candidateNameOrSsid: request.hotspotSsid!.trim(),
+            )
+          : DeviceFamilyId.unknown;
+
+      DiscoveredCandidate? resolvedCandidate = request.targetCandidate;
+      var effectiveCredMode = request.credentialMode ??
+          resolvedCandidate?.inspection?.credentialMode ??
+          _activeInspection?.credentialMode;
+
+      // Step 1: Emit standardized `searching` stage & resolve candidate identity early
+      // when needed so cellular `apn` / `adopt_only` BLE devices aren't blocked by Wi-Fi checks.
+      _setStage(OnboardingVisualStage.searching);
+      _setMachineState(ProvisioningMachineState.discovering);
+
+      if (resolvedCandidate == null &&
+          request.method == ProvisioningMethodId.bleQuickPair &&
+          (effectiveCredMode == null || request.wifiSsid.trim().isNotEmpty || !effectiveCredMode.requiresWifi)) {
+        final scan = await strategy.discoverCandidates(
+          timeout: const Duration(seconds: 6),
+        );
+        if (scan case Err(:final failure)) {
+          return _failWith(failure);
+        }
+        final list = scan.valueOrNull ?? const <DiscoveredCandidate>[];
+        if (list.isEmpty) {
+          return _failWith(
+            const TimeoutFailure(
+              'No se detectaron dispositivos cercanos.',
+              recoveryHint:
+                  'Acerca tu teléfono al dispositivo y verifica que su indicador parpadee.',
+            ),
+          );
+        }
+        resolvedCandidate = list.first;
+        _activeCandidate = resolvedCandidate;
+        _activeInspection = resolvedCandidate.inspection;
+        _candidates = list;
+        effectiveCredMode =
+            request.credentialMode ?? resolvedCandidate.inspection?.credentialMode;
+        _setStage(OnboardingVisualStage.deviceFound);
+        _setMachineState(ProvisioningMachineState.deviceIdentified);
+      }
+
+      effectiveCredMode ??= inferredHotspotFamily.isCellularCapable
+          ? ((request.cellularApn ?? '').trim().isNotEmpty
+              ? DeviceCredentialMode.apn
+              : DeviceCredentialMode.adoptOnly)
+          : DeviceCredentialMode.wifi;
+
+      // Resolve Wi-Fi SSID & remembered encrypted password when required (or explicitly supplied as optional fallback)
       final requiresWifiCredentials =
-          request.method == ProvisioningMethodId.bleQuickPair ||
-              request.method == ProvisioningMethodId.wifiHotspot ||
-              request.method == ProvisioningMethodId.smartConfigBroadcast;
+          request.method == ProvisioningMethodId.smartConfigBroadcast ||
+              ((request.method == ProvisioningMethodId.bleQuickPair ||
+                      request.method == ProvisioningMethodId.wifiHotspot) &&
+                  effectiveCredMode.requiresWifi);
+      final requiresApnCredentials =
+          (request.method == ProvisioningMethodId.bleQuickPair ||
+                  request.method == ProvisioningMethodId.wifiHotspot) &&
+              effectiveCredMode.requiresApn;
 
       var effectiveSsid = request.wifiSsid.trim();
       var effectivePassword = request.wifiPassword;
@@ -1251,13 +1385,34 @@ final class ProvisioningManager extends ChangeNotifier {
             _logger.info(_machineState, 'Credentials available');
           }
         }
+      } else if (effectiveSsid.isNotEmpty) {
+        // Optional backup Wi-Fi explicitly chosen on a cellular/adopt-only device
+        if (effectiveSecurity == WifiSecurityType.open) {
+          effectivePassword = '';
+        } else if (effectivePassword.isEmpty) {
+          final saved = await _credentialStore.findCredential(
+            ssid: effectiveSsid,
+            securityType: effectiveSecurity,
+            bssid: effectiveBssid,
+          );
+          if (saved != null) {
+            effectivePassword = saved.password;
+            effectiveSecurity ??= saved.profile.securityType;
+          }
+        }
+      } else {
+        effectivePassword = '';
       }
 
-      // Step 1: Emit standardized `searching` stage & resolve candidate identity
-      _setStage(OnboardingVisualStage.searching);
-      _setMachineState(ProvisioningMachineState.discovering);
+      final cleanApn = (request.cellularApn ?? '').trim();
+      if (requiresApnCredentials && cleanApn.isEmpty) {
+        return _failWith(
+          const ValidationFailure(
+            'Ingresa o selecciona el APN del operador celular antes de continuar.',
+          ),
+        );
+      }
 
-      DiscoveredCandidate? resolvedCandidate = request.targetCandidate;
       if (resolvedCandidate == null &&
           request.method == ProvisioningMethodId.bleQuickPair) {
         final scan = await strategy.discoverCandidates(
@@ -1335,16 +1490,30 @@ final class ProvisioningManager extends ChangeNotifier {
           request.manualDeviceId?.trim() ??
           '';
 
+      final effectiveFamily = request.deviceFamily ??
+          resolvedCandidate?.inspection?.deviceFamily ??
+          (inferredHotspotFamily != DeviceFamilyId.unknown
+              ? inferredHotspotFamily
+              : DeviceFamilyId.resolve(
+                  model: resolvedCandidate?.model,
+                  candidateNameOrSsid: resolvedCandidate?.displayName,
+                ));
+
       final inferredHotspotModel = (resolvedCandidate?.model == null &&
               request.hotspotSsid != null &&
               request.hotspotSsid!.trim().isNotEmpty)
-          ? BleGattProvisioningAdapter.inferModelFromAdvertisement(
-              request.hotspotSsid!.trim(),
-              const <String>{},
-            )
-          : resolvedCandidate?.model;
+          ? (effectiveFamily != DeviceFamilyId.unknown
+              ? effectiveFamily.canonicalModel
+              : BleGattProvisioningAdapter.inferModelFromAdvertisement(
+                  request.hotspotSsid!.trim(),
+                  const <String>{},
+                ))
+          : (resolvedCandidate?.model ??
+              (effectiveFamily != DeviceFamilyId.unknown
+                  ? effectiveFamily.canonicalModel
+                  : null));
 
-      // Step 2: Pre-mint platform credentials on `IoT.Api` WITHOUT sending `wifiPassword`
+      // Step 2: Pre-mint platform credentials on `IoT.Api` WITHOUT sending `wifiPassword` or `apn_pass`
       ProvisionedDeviceBundle? cloudBundle;
 
       if (request.method == ProvisioningMethodId.manualClaimCode &&
@@ -1370,15 +1539,23 @@ final class ProvisioningManager extends ChangeNotifier {
           macAddress: resolvedCandidate?.macOrBssid,
           name: request.customDeviceName ?? resolvedCandidate?.displayName,
           model: inferredHotspotModel,
-          capabilities: _inferCapabilities(inferredHotspotModel, initialChipId),
+          capabilities: _inferCapabilities(
+            inferredHotspotModel,
+            initialChipId,
+            family: effectiveFamily,
+          ),
           pairingMode: _apiPairingModeName(request.method),
-          // Never transmit Wi-Fi credentials to the cloud backend
+          // Never transmit Wi-Fi or APN passwords to the cloud backend
           wifiSsid: null,
           wifiPassword: null,
-          deviceParameters:
-              (preDetectedChannels != null && preDetectedChannels > 1)
-                  ? <String, String?>{'channel_count': '$preDetectedChannels'}
-                  : null,
+          deviceParameters: _buildNonSecretDeviceParameters(
+            family: effectiveFamily,
+            credentialMode: effectiveCredMode,
+            channelCount: preDetectedChannels,
+            apn: cleanApn,
+            apnUser: request.cellularApnUser,
+            emergencyPhone: request.emergencyPhone,
+          ),
         );
         if (provRes case Ok(:final value)) {
           cloudBundle = value.resolveEffectiveHostForApi(_apiClient.apiHost);
@@ -1415,9 +1592,11 @@ final class ProvisioningManager extends ChangeNotifier {
             wifiPassword: effectivePassword,
           ) ??
           <String, dynamic>{
-            'ssid': effectiveSsid,
-            'pass': effectivePassword,
-            'password': effectivePassword,
+            if (effectiveSsid.isNotEmpty) ...<String, dynamic>{
+              'ssid': effectiveSsid,
+              'pass': effectivePassword,
+              'password': effectivePassword,
+            },
             'server': fallbackServerHost,
             'mqttHost': fallbackServerHost,
             'port': 1883,
@@ -1453,7 +1632,14 @@ final class ProvisioningManager extends ChangeNotifier {
         manualHost: request.manualHost,
         manualDeviceId: request.manualDeviceId,
         claimCode: request.claimCode,
-        cellularApn: request.cellularApn,
+        cellularApn: cleanApn.isNotEmpty
+            ? cleanApn
+            : resolvedCandidate?.inspection?.configuredApn,
+        cellularApnUser: request.cellularApnUser,
+        cellularApnPassword: request.cellularApnPassword,
+        emergencyPhone: request.emergencyPhone,
+        credentialMode: effectiveCredMode,
+        deviceFamily: effectiveFamily,
       );
 
       final transferRes = await strategy.transferCredentials(
@@ -1493,7 +1679,8 @@ final class ProvisioningManager extends ChangeNotifier {
       );
 
       // Persist validated Wi-Fi credentials in the encrypted local account vault
-      if (requiresWifiCredentials && effectiveSsid.isNotEmpty) {
+      if (effectiveSsid.isNotEmpty &&
+          (requiresWifiCredentials || request.wifiSsid.trim().isNotEmpty)) {
         final resolvedSec = effectiveSecurity ??
             (effectivePassword.isEmpty
                 ? WifiSecurityType.open
@@ -1548,6 +1735,15 @@ final class ProvisioningManager extends ChangeNotifier {
       final postDetectedChannels =
           transferredCandidate.inspection?.channelCount ??
               resolvedCandidate?.inspection?.channelCount;
+      final postFamily = transferredCandidate.inspection?.deviceFamily ??
+          request.deviceFamily ??
+          DeviceFamilyId.resolve(
+            model: transferredCandidate.model,
+            candidateNameOrSsid: transferredCandidate.displayName,
+          );
+      final postCredMode = transferredCandidate.inspection?.credentialMode ??
+          request.credentialMode ??
+          DeviceCredentialMode.wifi;
       final provRes = await _apiClient.provisionDevice(
         chipId: transferredCandidate.id,
         macAddress: transferredCandidate.macOrBssid,
@@ -1556,14 +1752,20 @@ final class ProvisioningManager extends ChangeNotifier {
         capabilities: _inferCapabilities(
           transferredCandidate.model,
           transferredCandidate.id,
+          family: postFamily,
         ),
         pairingMode: _apiPairingModeName(request.method),
         wifiSsid: null,
         wifiPassword: null,
-        deviceParameters:
-            (postDetectedChannels != null && postDetectedChannels > 1)
-                ? <String, String?>{'channel_count': '$postDetectedChannels'}
-                : null,
+        deviceParameters: _buildNonSecretDeviceParameters(
+          family: postFamily,
+          credentialMode: postCredMode,
+          channelCount: postDetectedChannels,
+          apn: request.cellularApn ??
+              transferredCandidate.inspection?.configuredApn,
+          apnUser: request.cellularApnUser,
+          emergencyPhone: request.emergencyPhone,
+        ),
       );
       if (provRes case Err(:final failure)) {
         final classified = _classifyCloudFailure(
@@ -1806,11 +2008,84 @@ final class ProvisioningManager extends ChangeNotifier {
         ProvisioningMethodId.manualClaimCode => 'claim',
       };
 
-  static List<String>? _inferCapabilities(String? model, String chipId) {
+  static Map<String, String?>? _buildNonSecretDeviceParameters({
+    required DeviceFamilyId family,
+    required DeviceCredentialMode credentialMode,
+    int? channelCount,
+    String? apn,
+    String? apnUser,
+    String? emergencyPhone,
+  }) {
+    final params = <String, String?>{};
+    if (family != DeviceFamilyId.unknown) {
+      params['device_family'] = family.wireValue;
+    }
+    params['credential_mode'] = credentialMode.wireValue;
+    if (channelCount != null && channelCount > 1) {
+      params['channel_count'] = '$channelCount';
+    }
+    if (apn != null && apn.trim().isNotEmpty) {
+      params['apn'] = apn.trim();
+    }
+    if (apnUser != null && apnUser.trim().isNotEmpty) {
+      params['apn_user'] = apnUser.trim();
+    }
+    if (emergencyPhone != null && emergencyPhone.trim().isNotEmpty) {
+      params['emergency_phone'] = emergencyPhone.trim();
+    }
+    return params.isEmpty ? null : params;
+  }
+
+  static List<String>? _inferCapabilities(
+    String? model,
+    String chipId, {
+    DeviceFamilyId? family,
+  }) {
+    switch (family) {
+      case DeviceFamilyId.gpsEsp32:
+        return const <String>['Gps', 'Switch'];
+      case DeviceFamilyId.gpsEsp8266:
+        return const <String>['Gps'];
+      case DeviceFamilyId.glpPressure:
+        return const <String>['LevelTelemetry', 'Pressure'];
+      case DeviceFamilyId.toourIot:
+      case DeviceFamilyId.fligoIot:
+        return const <String>['Gps', 'NfcTicket', 'QrReader'];
+      case DeviceFamilyId.relayWifi:
+        return const <String>['Switch'];
+      case DeviceFamilyId.unknown:
+      case null:
+        break;
+    }
+
     final m = (model ?? '').trim().toLowerCase();
     final c = chipId.trim().toUpperCase();
-    if (m.contains('gps-relay') || (m.contains('gps') && m.contains('relay'))) {
+    if (m.contains('gps-esp32') ||
+        m.contains('gps_esp32') ||
+        m.contains('gps-relay') ||
+        (m.contains('gps') && m.contains('relay'))) {
       return const <String>['Gps', 'Switch'];
+    }
+    if (m.contains('validator') ||
+        m.contains('fligo') ||
+        m.contains('toour') ||
+        c.startsWith('FLIGO-') ||
+        c.startsWith('TOOUR-')) {
+      return const <String>['Gps', 'NfcTicket', 'QrReader'];
+    }
+    if (m.contains('glp') ||
+        m.contains('pressure') ||
+        m.contains('level') ||
+        m.contains('tank') ||
+        c.startsWith('GLP-')) {
+      return const <String>['LevelTelemetry', 'Pressure'];
+    }
+    if (m.contains('gps') ||
+        m.contains('gv50') ||
+        m.contains('tracker') ||
+        m.contains('rastreador') ||
+        c.startsWith('GPS-')) {
+      return const <String>['Gps'];
     }
     if (m.contains('relay') ||
         m.contains('switch') ||
@@ -1821,27 +2096,6 @@ final class ProvisioningManager extends ChangeNotifier {
         c.startsWith('SWITCH-') ||
         c.startsWith('VESIS-')) {
       return const <String>['Switch'];
-    }
-    if (m.contains('glp') ||
-        m.contains('pressure') ||
-        m.contains('level') ||
-        m.contains('tank') ||
-        c.startsWith('GLP-')) {
-      return const <String>['LevelTelemetry', 'Pressure'];
-    }
-    if (m.contains('validator') ||
-        m.contains('fligo') ||
-        m.contains('toour') ||
-        c.startsWith('FLIGO-') ||
-        c.startsWith('TOOUR-')) {
-      return const <String>['NfcTicket', 'QrReader'];
-    }
-    if (m.contains('gps') ||
-        m.contains('gv50') ||
-        m.contains('tracker') ||
-        m.contains('rastreador') ||
-        c.startsWith('GPS-')) {
-      return const <String>['Gps'];
     }
     return null;
   }

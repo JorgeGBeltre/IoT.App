@@ -20,6 +20,12 @@ final class BleGattProvisioningAdapter
   /// Standardized BLE Schema A (`Relay_Wifi_Esp32`, `GPS-ESP32`, `GLP_Presure`)
   static const String schemaAServiceUuid =
       '12345678-1234-1234-1234-123456789abc';
+  static const String schemaAApnCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000001';
+  static const String schemaAApnUserCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000002';
+  static const String schemaAApnPassCharUuid =
+      'aaaaaaaa-bbbb-cccc-dddd-000000000003';
   static const String schemaASsidCharUuid =
       'aaaaaaaa-bbbb-cccc-dddd-000000000012';
   static const String schemaAPassCharUuid =
@@ -170,13 +176,21 @@ final class BleGattProvisioningAdapter
           _deviceHandles[remoteId] = r.device;
 
           final extractedId = _extractDeviceIdFromName(advName) ?? remoteId;
-          final commercialName =
-              PresentationLabels.sanitizeCandidateName(advName, extractedId);
           final inferredModel =
               inferModelFromAdvertisement(advName, serviceUuids);
           final advInspection = extractInspectionFromManufacturerData(
             r.advertisementData.manufacturerData,
             model: inferredModel,
+            candidateName: advName,
+          );
+          final effectiveModel = (advInspection != null &&
+                  advInspection.deviceFamily != DeviceFamilyId.unknown)
+              ? advInspection.deviceFamily.canonicalModel
+              : inferredModel;
+          final commercialName = PresentationLabels.sanitizeCandidateName(
+            advName,
+            extractedId,
+            family: advInspection?.deviceFamily,
           );
 
           found[remoteId] = DiscoveredCandidate(
@@ -186,7 +200,7 @@ final class BleGattProvisioningAdapter
             rssi: r.rssi,
             serviceUuid: serviceUuids.isNotEmpty ? serviceUuids.first : null,
             macOrBssid: remoteId,
-            model: inferredModel,
+            model: effectiveModel,
             inspection: advInspection ?? found[remoteId]?.inspection,
           );
         }
@@ -229,10 +243,12 @@ final class BleGattProvisioningAdapter
     }
   }
 
-  /// Parses BLE Manufacturer Data (`0xFFFF` -> `'V', 'S', stateCode`) emitted by firmware.
+  /// Parses BLE Manufacturer Data (`0xFFFF` -> `'V', 'S', stateCode, [deviceCode, provFlags]`)
+  /// emitted by platform firmware (5-byte legacy and 7-byte extended frames).
   static DeviceStateInspection? extractInspectionFromManufacturerData(
     Map<int, List<int>> manufacturerData, {
     String? model,
+    String? candidateName,
   }) {
     for (final entry in manufacturerData.entries) {
       final bytes = entry.value;
@@ -243,6 +259,9 @@ final class BleGattProvisioningAdapter
         return DeviceStateInspection.fromBleManufacturerStateByte(
           bytes[2],
           model: model,
+          deviceCode: bytes.length >= 4 ? bytes[3] : null,
+          provFlags: bytes.length >= 5 ? bytes[4] : null,
+          candidateName: candidateName,
         );
       }
       if (bytes.length >= 5 &&
@@ -253,6 +272,9 @@ final class BleGattProvisioningAdapter
         return DeviceStateInspection.fromBleManufacturerStateByte(
           bytes[4],
           model: model,
+          deviceCode: bytes.length >= 6 ? bytes[5] : null,
+          provFlags: bytes.length >= 7 ? bytes[6] : null,
+          candidateName: candidateName,
         );
       }
     }
@@ -332,6 +354,7 @@ final class BleGattProvisioningAdapter
             DeviceStateInspection.fromPayloadMap(
               parsed,
               fallbackModel: candidate.model,
+              candidateName: candidate.displayName,
             ),
           );
         }
@@ -524,7 +547,14 @@ final class BleGattProvisioningAdapter
               resolvedInspection = DeviceStateInspection.fromPayloadMap(
                 parsed,
                 fallbackModel: resolvedModel,
+                candidateName: candidate.displayName,
               );
+              if (resolvedInspection.deviceFamily != DeviceFamilyId.unknown &&
+                  (resolvedModel == null ||
+                      resolvedModel.isEmpty ||
+                      resolvedModel == 'Smart Switch')) {
+                resolvedModel = resolvedInspection.deviceFamily.canonicalModel;
+              }
             }
           }
         } catch (_) {
@@ -555,10 +585,12 @@ final class BleGattProvisioningAdapter
             if (parsed != null) {
               final ackType = parsed['ack']?.toString().toLowerCase() ?? '';
               final stageType = parsed['stage']?.toString().toLowerCase() ?? '';
-              if (ackType == 'received' || stageType == 'connecting_wifi') {
+              if (ackType == 'received' ||
+                  stageType == 'connecting_wifi' ||
+                  stageType == 'connecting_cellular') {
                 receivedIntermediateConnecting = true;
                 onDeviceConnectingWifi?.call();
-                return; // Wait for final wifi_connected or error notification!
+                return; // Wait for final wifi_connected / adopted or error notification!
               }
               final ipStr = parsed['ip']?.toString().trim();
               if (ipStr != null && ipStr.isNotEmpty) {
@@ -584,17 +616,42 @@ final class BleGattProvisioningAdapter
           chunkSize: maxWriteChunk,
         );
       } else if (isSchemaA && schemaAChars.isNotEmpty) {
-        await _writeOptionalChar(
-          schemaAChars[schemaASsidCharUuid],
-          credentials.ssid,
-          chunkSize: maxWriteChunk,
-        );
-        await _writeOptionalChar(
-          schemaAChars[schemaAPassCharUuid],
-          credentials.password,
-          chunkSize: maxWriteChunk,
-          allowEmpty: true,
-        );
+        if (credentials.ssid.trim().isNotEmpty) {
+          await _writeOptionalChar(
+            schemaAChars[schemaASsidCharUuid],
+            credentials.ssid.trim(),
+            chunkSize: maxWriteChunk,
+          );
+          await _writeOptionalChar(
+            schemaAChars[schemaAPassCharUuid],
+            credentials.password,
+            chunkSize: maxWriteChunk,
+            allowEmpty: true,
+          );
+        }
+        if (credentials.apn != null && credentials.apn!.trim().isNotEmpty) {
+          await _writeOptionalChar(
+            schemaAChars[schemaAApnCharUuid],
+            credentials.apn!.trim(),
+            chunkSize: maxWriteChunk,
+          );
+        }
+        if (credentials.apnUser != null &&
+            credentials.apnUser!.trim().isNotEmpty) {
+          await _writeOptionalChar(
+            schemaAChars[schemaAApnUserCharUuid],
+            credentials.apnUser!.trim(),
+            chunkSize: maxWriteChunk,
+          );
+        }
+        if (credentials.apnPassword != null &&
+            credentials.apnPassword!.isNotEmpty) {
+          await _writeOptionalChar(
+            schemaAChars[schemaAApnPassCharUuid],
+            credentials.apnPassword!,
+            chunkSize: maxWriteChunk,
+          );
+        }
         await _writeOptionalChar(
           schemaAChars[schemaAServerCharUuid],
           credentials.mqttHost ?? credentials.serverName,
@@ -625,6 +682,14 @@ final class BleGattProvisioningAdapter
           credentials.deviceKey,
           chunkSize: maxWriteChunk,
         );
+        if (credentials.bindToken != null &&
+            credentials.bindToken!.trim().isNotEmpty) {
+          await _writeOptionalChar(
+            schemaAChars[schemaABindTokenCharUuid],
+            credentials.bindToken!.trim(),
+            chunkSize: maxWriteChunk,
+          );
+        }
         await _writeOptionalChar(
           schemaAChars[schemaASaveCharUuid],
           '1',
@@ -723,6 +788,16 @@ final class BleGattProvisioningAdapter
               recoveryHint:
                   'Acerca el dispositivo al router Wi-Fi y verifica la contraseña.',
             ),
+          'invalid_apn' => const InvalidCredentialsFailure(
+              'No se pudo conectar con el APN indicado.',
+              recoveryHint:
+                  'Verifica el APN de datos móviles del operador e inténtalo nuevamente.',
+            ),
+          'sim_missing' || 'cellular_failed' => const InvalidCredentialsFailure(
+              'No se detectó conexión de datos móviles en el dispositivo.',
+              recoveryHint:
+                  'Verifica que la tarjeta SIM esté insertada y tenga cobertura.',
+            ),
           'invalid_ssid' || 'invalid_json' || 'invalid_frame' =>
             const DeviceRejectedCredentialsFailure(
               'El dispositivo rechazó el formato de configuración enviado.',
@@ -819,6 +894,22 @@ final class BleGattProvisioningAdapter
     Set<String> serviceUuids,
   ) {
     final upper = advName.trim().toUpperCase();
+    if (upper.startsWith('FLIGO-')) {
+      return 'Fligo-IoT';
+    }
+    if (upper.startsWith('TOOUR-')) {
+      return 'Toour-IoT';
+    }
+    if (upper.startsWith('GLP-') ||
+        upper.startsWith('SENSOR-') ||
+        upper.startsWith('TANK-')) {
+      return 'GLP-Sensor';
+    }
+    if (upper.startsWith('GPS-') ||
+        upper.startsWith('GV50') ||
+        upper.startsWith('TRACK-')) {
+      return 'GPS-ESP32';
+    }
     if (upper.startsWith('RELAY-') ||
         upper.startsWith('SWITCH-') ||
         upper.startsWith('VESIS-') ||
@@ -826,25 +917,12 @@ final class BleGattProvisioningAdapter
         upper.startsWith('MINIR')) {
       return 'Relay-Wifi';
     }
-    if (upper.startsWith('GPS-') ||
-        upper.startsWith('GV50') ||
-        upper.startsWith('TRACK-')) {
-      return 'GPS Tracker';
-    }
-    if (upper.startsWith('GLP-') ||
-        upper.startsWith('SENSOR-') ||
-        upper.startsWith('TANK-')) {
-      return 'GLP Sensor';
-    }
-    if (upper.startsWith('FLIGO-') || upper.startsWith('TOOUR-')) {
-      return 'Transit Validator';
-    }
     return 'Smart Switch';
   }
 
   /// Builds Schema A JSON merging non-secret server bundle metadata (`bind_token`,
-  /// `ota_hmac_key`) while strictly enforcing local phone Wi-Fi and broker credentials
-  /// (since `IoT.App` never transmits Wi-Fi passwords to the cloud backend).
+  /// `ota_hmac_key`) while strictly enforcing local phone Wi-Fi, APN, and broker credentials
+  /// (and stripping empty Wi-Fi fields on `apn` / `adopt_only` flows so stored Wi-Fi is preserved).
   static String buildSchemaAPayloadJson({
     required ProvisioningCredentials credentials,
     required String resolvedDeviceId,
@@ -859,11 +937,43 @@ final class BleGattProvisioningAdapter
     }
     final effectiveHost = credentials.mqttHost ?? credentials.serverName;
     final effectivePort = credentials.mqttPort ?? credentials.serverPort;
-    merged['wifi_ssid'] = credentials.ssid;
-    merged['ssid'] = credentials.ssid;
-    merged['wifi_pass'] = credentials.password;
-    merged['pass'] = credentials.password;
-    merged['password'] = credentials.password;
+    if (credentials.ssid.trim().isNotEmpty) {
+      merged['wifi_ssid'] = credentials.ssid;
+      merged['ssid'] = credentials.ssid;
+      merged['wifi_pass'] = credentials.password;
+      merged['pass'] = credentials.password;
+      merged['password'] = credentials.password;
+    } else {
+      for (final key in const <String>[
+        'wifi_ssid',
+        'ssid',
+        'wifi_pass',
+        'pass',
+        'password',
+      ]) {
+        if ((merged[key]?.toString() ?? '').isEmpty) {
+          merged.remove(key);
+        }
+      }
+    }
+    if (credentials.apn != null && credentials.apn!.trim().isNotEmpty) {
+      merged['apn'] = credentials.apn!.trim();
+    }
+    if (credentials.apnUser != null && credentials.apnUser!.trim().isNotEmpty) {
+      merged['apn_user'] = credentials.apnUser!.trim();
+    }
+    if (credentials.apnPassword != null &&
+        credentials.apnPassword!.isNotEmpty) {
+      merged['apn_pass'] = credentials.apnPassword!;
+    }
+    if (credentials.emergencyPhone != null &&
+        credentials.emergencyPhone!.trim().isNotEmpty) {
+      merged['emergency_phone'] = credentials.emergencyPhone!.trim();
+    }
+    if (credentials.bindToken != null &&
+        credentials.bindToken!.trim().isNotEmpty) {
+      merged['bind_token'] = credentials.bindToken!.trim();
+    }
     merged['mqtt_broker'] = effectiveHost;
     merged['server'] = effectiveHost;
     merged['mqtt_port'] = effectivePort;
@@ -884,7 +994,7 @@ final class BleGattProvisioningAdapter
   }
 
   /// Builds Schema B JSON merging server bundle fields while strictly enforcing
-  /// local phone Wi-Fi credentials.
+  /// local phone Wi-Fi / APN / account adoption credentials.
   static String buildSchemaBPayloadJson({
     required ProvisioningCredentials credentials,
     String? prebuiltSchemaBJson,
@@ -897,10 +1007,35 @@ final class BleGattProvisioningAdapter
       }
     }
     merged.addAll(credentials.toBleOrSoftApJson());
-    merged['ssid'] = credentials.ssid;
-    merged['wifi_ssid'] = credentials.ssid;
-    merged['password'] = credentials.password;
-    merged['pass'] = credentials.password;
+    if (credentials.ssid.trim().isNotEmpty) {
+      merged['ssid'] = credentials.ssid;
+      merged['wifi_ssid'] = credentials.ssid;
+      merged['password'] = credentials.password;
+      merged['pass'] = credentials.password;
+    } else {
+      for (final key in const <String>[
+        'wifi_ssid',
+        'ssid',
+        'wifi_pass',
+        'pass',
+        'password',
+      ]) {
+        if ((merged[key]?.toString() ?? '').isEmpty) {
+          merged.remove(key);
+        }
+      }
+    }
+    final effectiveHost = credentials.mqttHost ?? credentials.serverName;
+    final effectivePort = credentials.mqttPort ?? credentials.serverPort;
+    merged['server'] = effectiveHost;
+    merged['mqtt_broker'] = effectiveHost;
+    merged['port'] = effectivePort;
+    merged['mqtt_port'] = effectivePort;
+    if (credentials.selfApiKey.isNotEmpty) {
+      merged['account'] = credentials.selfApiKey;
+      merged['mqtt_user'] = credentials.selfApiKey;
+      merged['mqtt_pass'] = credentials.selfApiKey;
+    }
     return jsonEncode(merged);
   }
 

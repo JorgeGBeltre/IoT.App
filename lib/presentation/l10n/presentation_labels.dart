@@ -1,4 +1,5 @@
 import '../../core/errors/app_failure.dart';
+import '../../domain/entities/device_configuration_state.dart';
 import '../../domain/entities/platform_device.dart';
 import '../../domain/entities/provisioning_machine_state.dart';
 import '../../domain/ports/provisioning_strategy.dart';
@@ -191,14 +192,60 @@ final class PresentationLabels {
     return es ? 'Hace $d días' : '${d}d ago';
   }
 
+  static String deviceFamilyLabel(
+    DeviceFamilyId family, {
+    AppLanguage language = AppLanguage.es,
+  }) {
+    final es = language == AppLanguage.es;
+    return switch (family) {
+      DeviceFamilyId.relayWifi =>
+        es ? 'Interruptor inteligente Wi-Fi' : 'Smart Wi-Fi Switch',
+      DeviceFamilyId.gpsEsp32 =>
+        es ? 'Rastreador GPS LTE + Corte' : 'LTE GPS Tracker + Cutoff',
+      DeviceFamilyId.gpsEsp8266 =>
+        es ? 'Rastreador GPS GSM' : 'GSM GPS Tracker',
+      DeviceFamilyId.glpPressure =>
+        es ? 'Sensor de presión y nivel GLP' : 'LPG Pressure & Level Sensor',
+      DeviceFamilyId.toourIot =>
+        es ? 'Validador inteligente Toour' : 'Toour Transit Validator',
+      DeviceFamilyId.fligoIot =>
+        es ? 'Validador inteligente Fligo' : 'Fligo Transit Validator',
+      DeviceFamilyId.unknown =>
+        es ? 'Dispositivo inteligente' : 'Smart Device',
+    };
+  }
+
   /// Cleans commercial candidate display names coming from BLE advertisements or SoftAP SSIDs.
-  static String sanitizeCandidateName(String rawName, String fallbackId) {
+  static String sanitizeCandidateName(
+    String rawName,
+    String fallbackId, {
+    DeviceFamilyId? family,
+  }) {
     final trimmed = rawName.trim();
+    final shortId = fallbackId.length > 6
+        ? fallbackId.substring(fallbackId.length - 6)
+        : fallbackId;
     if (trimmed.isEmpty) {
-      final shortId = fallbackId.length > 6
-          ? fallbackId.substring(fallbackId.length - 6)
-          : fallbackId;
-      return 'Equipo inteligente $shortId';
+      return switch (family) {
+        DeviceFamilyId.relayWifi => 'Interruptor $shortId',
+        DeviceFamilyId.gpsEsp32 ||
+        DeviceFamilyId.gpsEsp8266 =>
+          'Rastreador $shortId',
+        DeviceFamilyId.glpPressure => 'Sensor de tanque $shortId',
+        DeviceFamilyId.toourIot => 'Validador Toour $shortId',
+        DeviceFamilyId.fligoIot => 'Validador Fligo $shortId',
+        _ => 'Equipo inteligente $shortId',
+      };
+    }
+    final upperTrimmed = trimmed.toUpperCase();
+    if (upperTrimmed.startsWith('FLIGO-')) {
+      return 'Validador Fligo ${trimmed.substring(6).trim()}';
+    }
+    if (upperTrimmed.startsWith('TOOUR-')) {
+      return 'Validador Toour ${trimmed.substring(6).trim()}';
+    }
+    if (upperTrimmed.startsWith('GLP-CONFIG-')) {
+      return 'Sensor de tanque ${trimmed.substring(11).trim()}';
     }
     final cleaned = trimmed
         .replaceAll(

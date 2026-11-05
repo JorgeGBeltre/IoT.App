@@ -1215,5 +1215,290 @@ void main() {
         expect(scanner.hotspotConnectCalls.single.isOpen, isFalse);
       },
     );
+
+    testWidgets(
+      'Scenario 18: 7-byte multi-family identification (codes 1..6), cellular APN provisioning without Wi-Fi, and 1-tap adopt_only when APN is auto-detected',
+      (tester) async {
+        // 1. Verify 7-byte BLE Manufacturer Data decoding across device families:
+        //    [0x56 ('V'), 0x53 ('S'), stateByte, deviceCode, provFlags]
+        final relay3Ch =
+            BleGattProvisioningAdapter.extractInspectionFromManufacturerData(
+          const <int, List<int>>{
+            0xFFFF: <int>[0x56, 0x53, 0x00, 0x01, 0x90], // 3ch, wifi, supWifi
+          },
+        )!;
+        expect(relay3Ch.deviceFamily, DeviceFamilyId.relayWifi);
+        expect(relay3Ch.credentialMode, DeviceCredentialMode.wifi);
+        expect(relay3Ch.channelCount, 3);
+        expect(relay3Ch.accountBound, isFalse);
+
+        final gpsNeedsApn =
+            BleGattProvisioningAdapter.extractInspectionFromManufacturerData(
+          const <int, List<int>>{
+            0xFFFF: <int>[0x56, 0x53, 0x00, 0x02, 0x11], // gps_esp32, apn
+          },
+        )!;
+        expect(gpsNeedsApn.deviceFamily, DeviceFamilyId.gpsEsp32);
+        expect(gpsNeedsApn.credentialMode, DeviceCredentialMode.apn);
+        expect(gpsNeedsApn.supportsWifi, isTrue);
+        expect(gpsNeedsApn.accountBound, isFalse);
+        expect(
+          gpsNeedsApn.onboardingCase,
+          DeviceOnboardingCase.caseAUnconfiguredAutoQuickPair,
+        );
+
+        final glpAutoApn =
+            BleGattProvisioningAdapter.extractInspectionFromManufacturerData(
+          <int, List<int>>{
+            // Raw 7-byte frame with 0xFF,0xFF prefix: glp_pressure (0x04), adopt_only (2) + apnAuto (0x04) + cellConn (0x08) + supWifi (0x10) = 0x1E
+            0x0000: <int>[0xFF, 0xFF, 0x56, 0x53, 0x04, 0x04, 0x1E],
+          },
+        )!;
+        expect(glpAutoApn.deviceFamily, DeviceFamilyId.glpPressure);
+        expect(glpAutoApn.credentialMode, DeviceCredentialMode.adoptOnly);
+        expect(glpAutoApn.apnAutoDetected, isTrue);
+        expect(glpAutoApn.cellularConnected, isTrue);
+        expect(glpAutoApn.adoptReady, isTrue);
+        expect(
+          glpAutoApn.onboardingCase,
+          DeviceOnboardingCase.caseAUnconfiguredAutoQuickPair,
+        );
+
+        final toourAdv =
+            BleGattProvisioningAdapter.extractInspectionFromManufacturerData(
+          const <int, List<int>>{
+            0xFFFF: <int>[0x56, 0x53, 0x00, 0x05, 0x11], // toour_iot, apn
+          },
+        )!;
+        expect(toourAdv.deviceFamily, DeviceFamilyId.toourIot);
+        expect(toourAdv.credentialMode, DeviceCredentialMode.apn);
+
+        final fligoAutoAdv =
+            BleGattProvisioningAdapter.extractInspectionFromManufacturerData(
+          const <int, List<int>>{
+            0xFFFF: <int>[0x56, 0x53, 0x04, 0x06, 0x16], // fligo_iot, adopt_only + apnAuto
+          },
+        )!;
+        expect(fligoAutoAdv.deviceFamily, DeviceFamilyId.fligoIot);
+        expect(fligoAutoAdv.credentialMode, DeviceCredentialMode.adoptOnly);
+
+        final esp8266SoftApJson = DeviceStateInspection.fromPayloadMap(
+          const <String, dynamic>{
+            'device_family': 'gps_esp8266',
+            'device_code': 3,
+            'deviceid': 'AABBCCDDEEFF',
+            'credential_mode': 'adopt_only',
+            'apn_auto_detected': true,
+            'cellular_connected': true,
+            'apn': 'internet.claro.com.do',
+            'account_bound': false,
+            'provisioning_mode': true,
+          },
+        );
+        expect(esp8266SoftApJson.deviceFamily, DeviceFamilyId.gpsEsp8266);
+        expect(esp8266SoftApJson.credentialMode, DeviceCredentialMode.adoptOnly);
+        expect(esp8266SoftApJson.configuredApn, 'internet.claro.com.do');
+
+        // 2. End-to-end UI flow for `GPS-ESP32` requiring APN (even with phone Wi-Fi OFF on mobile data!)
+        Map<String, dynamic>? lastProvisionBody;
+        final apiClient = await _buildAuthenticatedApiClient(
+          httpClient: _standardProvisionMockHttp(
+            onProvisionBody: (b) => lastProvisionBody = b,
+          ),
+        );
+        final scanner = _FakeWifiScanner(
+          wifiEnabled: false,
+          bluetoothEnabled: true,
+        );
+        final bleRepo = _ConfigurableBleRepo(
+          candidates: <DiscoveredCandidate>[
+            DiscoveredCandidate(
+              id: 'CC50E3998877',
+              displayName: 'Rastreador CC50E3998877',
+              transport: CandidateTransport.bleGatt,
+              model: 'GPS-ESP32',
+              inspection: gpsNeedsApn,
+            ),
+          ],
+        )..detailedInspection = DeviceStateInspection.fromPayloadMap(
+            const <String, dynamic>{
+              'device_family': 'gps_esp32',
+              'device_code': 2,
+              'device_id': 'CC50E3998877',
+              'credential_mode': 'apn',
+              'requires_apn': true,
+              'supports_wifi': true,
+              'supports_apn': true,
+              'apn_auto_detected': false,
+              'account_bound': false,
+              'config_state': 'unconfigured',
+              'provisioning_mode': true,
+            },
+          );
+
+        final manager = ProvisioningManager(
+          apiClient: apiClient,
+          wifiScanner: scanner,
+          credentialStore:
+              SavedWifiCredentialStore(backend: _FakeSecureBackend()),
+          diagnosticLogger: ProvisioningDiagnosticLogger(printToDebug: false),
+          strategies: <IProvisioningStrategy>[BleProvisioningStrategy(bleRepo)],
+          onlinePollAttempts: 1,
+          onlinePollInterval: Duration.zero,
+        );
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: FleetSignalRService(),
+        );
+
+        await tester.pumpWidget(
+          _wrapUi(
+            UnifiedOnboardingScreen(
+              provisioningManager: manager,
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Phone Wi-Fi is OFF, yet cellular BLE device enters QuickPairing APN UI cleanly!
+        expect(manager.machineState, ProvisioningMachineState.quickPairing);
+        expect(find.byKey(const Key('onboarding_apn_section')), findsOneWidget);
+        expect(find.text('Rastreador GPS LTE + Corte'), findsOneWidget);
+        expect(
+          find.byKey(const Key('onboarding_wifi_pass_field')),
+          findsNothing,
+        );
+
+        // Select Claro carrier chip + optional APN credentials & emergency phone
+        await tester.tap(find.byKey(const Key('onboarding_apn_chip_claro')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('onboarding_apn_auth_toggle')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('onboarding_apn_user_field')),
+          'claro',
+        );
+        await tester.enterText(
+          find.byKey(const Key('onboarding_apn_pass_field')),
+          'ApnSecretPass99',
+        );
+        await tester.enterText(
+          find.byKey(const Key('onboarding_emergency_phone_field')),
+          '+18095551234',
+        );
+
+        await tester
+            .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
+
+        expect(manager.machineState, ProvisioningMachineState.completed);
+        expect(bleRepo.lastSentCredentials?.ssid, isEmpty);
+        expect(
+          bleRepo.lastSentCredentials?.apn,
+          'internet.claro.com.do',
+        );
+        expect(bleRepo.lastSentCredentials?.apnUser, 'claro');
+        expect(bleRepo.lastSentCredentials?.apnPassword, 'ApnSecretPass99');
+        expect(bleRepo.lastSentCredentials?.emergencyPhone, '+18095551234');
+
+        // Backend received capabilities `[Gps, Switch]` + non-secret params, NEVER `apn_pass`!
+        expect(
+          lastProvisionBody?['capabilities'],
+          const <String>['Gps', 'Switch'],
+        );
+        final sentParams =
+            lastProvisionBody?['deviceParameters'] as Map<String, dynamic>?;
+        expect(sentParams?['device_family'], 'gps_esp32');
+        expect(sentParams?['credential_mode'], 'apn');
+        expect(sentParams?['apn'], 'internet.claro.com.do');
+        expect(sentParams?['apn_user'], 'claro');
+        expect(sentParams?.containsKey('apn_pass'), isFalse);
+
+        // Verify Schema A JSON omits empty `ssid`/`wifi_ssid` so stored Wi-Fi is never wiped
+        final apnOnlyBleJson = jsonDecode(
+          BleGattProvisioningAdapter.buildSchemaAPayloadJson(
+            credentials: bleRepo.lastSentCredentials!,
+            resolvedDeviceId: 'CC50E3998877',
+            prebuiltSchemaAJson:
+                '{"wifi_ssid":"","wifi_pass":"","bind_token":"bt_gps_1"}',
+          ),
+        ) as Map<String, dynamic>;
+        expect(apnOnlyBleJson.containsKey('ssid'), isFalse);
+        expect(apnOnlyBleJson.containsKey('wifi_ssid'), isFalse);
+        expect(apnOnlyBleJson['apn'], 'internet.claro.com.do');
+        expect(apnOnlyBleJson['apn_pass'], 'ApnSecretPass99');
+        expect(apnOnlyBleJson['bind_token'], 'bind-tok-1');
+
+        // 3. End-to-end UI flow for `Fligo-IoT` that auto-detected its APN -> 1-tap `adopt_only`!
+        bleRepo.candidates = <DiscoveredCandidate>[
+          DiscoveredCandidate(
+            id: 'DD66778899AA',
+            displayName: 'Validador Fligo DD66778899AA',
+            transport: CandidateTransport.bleGatt,
+            model: 'Fligo-IoT',
+            inspection: fligoAutoAdv,
+          ),
+        ];
+        bleRepo.detailedInspection = DeviceStateInspection.fromPayloadMap(
+          const <String, dynamic>{
+            'device_family': 'fligo_iot',
+            'device_code': 6,
+            'device_id': 'DD66778899AA',
+            'credential_mode': 'adopt_only',
+            'apn_auto_detected': true,
+            'cellular_connected': true,
+            'adopt_ready': true,
+            'apn': 'internet.altice.com.do',
+            'account_bound': false,
+            'config_state': 'wifi_connected',
+            'provisioning_mode': true,
+          },
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(
+          _wrapUi(
+            UnifiedOnboardingScreen(
+              provisioningManager: manager,
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('onboarding_adopt_only_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('internet.altice.com.do'),
+          findsWidgets,
+        );
+        expect(find.text('Vincular a mi cuenta'), findsOneWidget);
+
+        await tester
+            .ensureVisible(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('onboarding_start_btn')));
+        await tester.pumpAndSettle();
+
+        expect(manager.machineState, ProvisioningMachineState.completed);
+        expect(bleRepo.lastSentCredentials?.ssid, isEmpty);
+        expect(
+          lastProvisionBody?['capabilities'],
+          const <String>['Gps', 'NfcTicket', 'QrReader'],
+        );
+        expect(
+          (lastProvisionBody?['deviceParameters']
+              as Map<String, dynamic>?)?['credential_mode'],
+          'adopt_only',
+        );
+      },
+    );
   });
 }

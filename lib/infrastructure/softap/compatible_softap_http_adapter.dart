@@ -215,12 +215,19 @@ final class CompatibleSoftApHttpAdapter implements ISoftApProvisioningRepository
                   map['type'] ??
                   'Smart Switch')
               .toString();
-          final resolvedModel =
+          final fallbackModel =
               rawModel == 'PSC-B67-GL' ? 'Smart Switch' : rawModel;
           final inspection = DeviceStateInspection.fromPayloadMap(
             map,
-            fallbackModel: resolvedModel,
+            fallbackModel: fallbackModel,
+            candidateName: (map['name'] ?? '').toString(),
           );
+          final resolvedModel =
+              (inspection.deviceFamily != DeviceFamilyId.unknown &&
+                      (fallbackModel.trim().isEmpty ||
+                          fallbackModel == 'Smart Switch'))
+                  ? inspection.deviceFamily.canonicalModel
+                  : fallbackModel;
 
           return Ok(
             DiscoveredCandidate(
@@ -228,6 +235,7 @@ final class CompatibleSoftApHttpAdapter implements ISoftApProvisioningRepository
               displayName: PresentationLabels.sanitizeCandidateName(
                 (map['name'] ?? '').toString(),
                 deviceId,
+                family: inspection.deviceFamily,
               ),
               transport: CandidateTransport.softAp,
               ipAddress: probe.ip,
@@ -275,11 +283,14 @@ final class CompatibleSoftApHttpAdapter implements ISoftApProvisioningRepository
 
     final resolvedBroker = credentials.mqttHost ?? credentials.serverName;
     final resolvedPort = credentials.mqttPort ?? credentials.serverPort;
+    final hasWifiSsid = credentials.ssid.trim().isNotEmpty;
     final payloadJson = jsonEncode(<String, dynamic>{
       ...credentials.toBleOrSoftApJson(),
-      'pass': credentials.password,
-      'wifi_ssid': credentials.ssid,
-      'wifi_pass': credentials.password,
+      if (hasWifiSsid) ...<String, dynamic>{
+        'pass': credentials.password,
+        'wifi_ssid': credentials.ssid,
+        'wifi_pass': credentials.password,
+      },
       'server': resolvedBroker,
       'mqtt_broker': resolvedBroker,
       'mqtt_server': resolvedBroker,

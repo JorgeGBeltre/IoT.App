@@ -195,9 +195,11 @@ final class ProvisionedDeviceBundle {
     return <String, dynamic>{
       'deviceId': deviceId,
       'chipId': chipId,
-      'ssid': wifiSsid,
-      'pass': wifiPassword,
-      'password': wifiPassword,
+      if (wifiSsid.trim().isNotEmpty) ...<String, dynamic>{
+        'ssid': wifiSsid,
+        'pass': wifiPassword,
+        'password': wifiPassword,
+      },
       'server': brokerHost,
       'serverName': brokerHost,
       'port': brokerPort,
