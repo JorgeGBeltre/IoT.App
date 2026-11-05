@@ -187,8 +187,8 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
         title: Text(s.isEs ? 'Desvincular equipo' : 'Unlink Device'),
         content: Text(
           s.isEs
-              ? '¿Deseas desvincular "${device.name}" de tu cuenta? Podrás volver a agregarlo en cualquier momento.'
-              : 'Do you want to unlink "${device.name}" from your account? You can add it again anytime.',
+              ? '¿Deseas desvincular "${device.name}" de tu cuenta? El equipo borrará sus credenciales guardadas y entrará automáticamente en modo de emparejamiento rápido (Quick Pairing).'
+              : 'Do you want to unlink "${device.name}" from your account? The device will clear its saved credentials and return to factory Quick Pairing mode.',
         ),
         actions: <Widget>[
           TextButton(

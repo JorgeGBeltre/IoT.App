@@ -1942,6 +1942,134 @@ void main() {
         await signalR.dispose();
       },
     );
+
+    testWidgets(
+      'unbindDevice calls POST /devices/{id}/unlink, triggers LAN /zeroconf/unlink fallback when MQTT is offline, and removes devices on SignalR Unlinked',
+      (tester) async {
+        var unlinkApiCalls = 0;
+        Map<String, dynamic>? lanUnlinkBody;
+        final storage = InMemorySessionStorage(
+          initialSession: UserSession(
+            token: 'jwt-test',
+            refreshToken: 'refresh-test',
+            expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
+            userId: 'u-1',
+            username: 'admin',
+            email: 'admin@iot.local',
+            fullName: 'Admin',
+            tenantId: 't-1',
+            role: 'Admin',
+          ),
+        );
+
+        const secondId = '22222222-3333-4444-8555-666666666666';
+        const proofHex = '0123456789abcdef0123456789abcdef';
+
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: MockClient((req) async {
+            if (req.url.path.endsWith('/api/v1/devices') &&
+                req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'items': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': _switchId,
+                      'chipId': 'B81B05BBBC2C',
+                      'name': 'led1',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Offline',
+                      'localIp': '192.168.2.115',
+                      'capabilities': <String>['Switch'],
+                    },
+                    <String, dynamic>{
+                      'id': secondId,
+                      'chipId': 'AABBCCDDEEFF',
+                      'name': 'led2',
+                      'model': 'Relay-Wifi',
+                      'operationalStatus': 'Online',
+                      'capabilities': <String>['Switch'],
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (req.url.path.endsWith('/api/v1/devices/$_switchId/unlink') &&
+                req.method == 'POST') {
+              unlinkApiCalls += 1;
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'deviceId': _switchId,
+                  'chipId': 'B81B05BBBC2C',
+                  'unlinked': true,
+                  'factoryResetDispatchedViaMqtt': false,
+                  'offlineTombstoneRegistered': true,
+                  'localIp': '192.168.2.115',
+                  'unlinkProof': proofHex,
+                }),
+                200,
+              );
+            }
+            if (req.url.host == '192.168.2.115' &&
+                req.url.port == 8081 &&
+                req.url.path == '/zeroconf/unlink' &&
+                req.method == 'POST') {
+              lanUnlinkBody = jsonDecode(req.body) as Map<String, dynamic>;
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'error': 0,
+                  'data': <String, dynamic>{'unlinked': true},
+                }),
+                200,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+
+        final signalR = FleetSignalRService(enableAutoReconnect: false);
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: signalR,
+        );
+        await fleet.refreshDevices();
+        expect(fleet.devices.length, 2);
+
+        final res = await fleet.unbindDevice(fleet.findById(_switchId)!);
+        expect(res.isOk, isTrue);
+        expect(unlinkApiCalls, 1);
+        expect(lanUnlinkBody, isNotNull);
+        expect(
+          (lanUnlinkBody!['data'] as Map<String, dynamic>)['unlink_proof'],
+          proofHex,
+        );
+        expect(fleet.findById(_switchId), isNull);
+        expect(fleet.devices.length, 1);
+
+        // Remote unlink from Web UI pushes SignalR DeviceStatusUpdated(status: Unlinked)
+        signalR.handleRawFrameForTesting(
+          '${jsonEncode(<String, dynamic>{
+                "type": 1,
+                "target": "DeviceStatusUpdated",
+                "arguments": <dynamic>[
+                  <String, dynamic>{
+                    "deviceId": secondId,
+                    "chipId": "AABBCCDDEEFF",
+                    "status": "Unlinked",
+                    "timestamp": "2026-11-04T20:00:00Z",
+                  },
+                ],
+              })}\x1e',
+        );
+        await tester.pump();
+        expect(fleet.findById(secondId), isNull);
+        expect(fleet.devices, isEmpty);
+
+        fleet.dispose();
+        await signalR.dispose();
+      },
+    );
   });
 }
 

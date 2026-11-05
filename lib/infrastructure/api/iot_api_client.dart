@@ -806,6 +806,82 @@ final class IotApiClient {
     }
   }
 
+  Future<Result<Map<String, dynamic>>> unlinkDevice(String deviceId) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.post(
+          _uri('/devices/$deviceId/unlink'),
+          headers: headers,
+          body: '{}',
+        ),
+      );
+      if (res.statusCode == 404 || res.statusCode == 405) {
+        final fallback = await deleteDevice(deviceId);
+        if (fallback case Err(:final failure)) {
+          return Err(failure);
+        }
+        return const Ok(<String, dynamic>{'unlinked': true});
+      }
+      if (res.statusCode != 200 && res.statusCode != 204) {
+        return Err(ValidationFailure(_extractErrorMessage(res)));
+      }
+      final decoded = _decodeJsonObject(res.body);
+      return Ok(decoded ?? const <String, dynamic>{'unlinked': true});
+    } catch (e) {
+      return Err(TransportFailure('No se pudo desvincular el dispositivo: $e'));
+    }
+  }
+
+  Future<bool> sendLanUnlinkBestEffort({
+    required String localIp,
+    required String chipId,
+    required String unlinkProof,
+    int port = 8081,
+  }) async {
+    final host = localIp.trim();
+    final proof = unlinkProof.trim();
+    if (!_isPrivateIpv4(host) || proof.length != 32) {
+      return false;
+    }
+    try {
+      final uri = Uri.http('$host:$port', '/zeroconf/unlink');
+      final envelope = jsonEncode(<String, Object?>{
+        'sequence': DateTime.now().millisecondsSinceEpoch.toString(),
+        'deviceid': chipId,
+        'encrypt': false,
+        'data': <String, Object?>{'unlink_proof': proof},
+      });
+      final res = await _http
+          .post(
+            uri,
+            headers: const <String, String>{
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+            body: envelope,
+          )
+          .timeout(const Duration(milliseconds: 1200));
+      if (res.statusCode != 200) return false;
+      final decoded = _decodeJsonObject(res.body);
+      return decoded != null && (decoded['error'] == 0 || decoded['error'] == null);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool _isPrivateIpv4(String host) {
+    final parts = host.split('.');
+    if (parts.length != 4) return false;
+    final octets = <int>[];
+    for (final p in parts) {
+      final v = int.tryParse(p);
+      if (v == null || v < 0 || v > 255) return false;
+      octets.add(v);
+    }
+    return octets[0] == 10 ||
+        (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) ||
+        (octets[0] == 192 && octets[1] == 168);
+  }
+
   Future<Result<void>> deleteDevice(String deviceId) async {
     try {
       final res = await _sendAuthorized(

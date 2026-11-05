@@ -983,11 +983,32 @@ final class PlatformFleetController extends ChangeNotifier {
     _busyDeviceIds.add(device.id);
     notifyListeners();
     try {
+      Map<String, dynamic>? unlinkData;
       if (_looksLikeUuid(device.id)) {
-        final res = await _apiClient.deleteDevice(device.id);
+        final res = await _apiClient.unlinkDevice(device.id);
         if (res case Err(:final failure)) {
           return Err(failure);
         }
+        unlinkData = res.valueOrNull;
+      }
+
+      final dispatchedMqtt = unlinkData?['factoryResetDispatchedViaMqtt'] == true;
+      final unlinkProof = (unlinkData?['unlinkProof'] ?? '').toString().trim();
+      final candidateIp =
+          (unlinkData?['localIp']?.toString().trim().isNotEmpty == true)
+              ? unlinkData!['localIp'].toString().trim()
+              : (device.localIp.trim().isNotEmpty
+                    ? device.localIp.trim()
+                    : (device.localSwitch?.hostIp.trim() ?? ''));
+      if (!dispatchedMqtt &&
+          unlinkProof.length == 32 &&
+          candidateIp.isNotEmpty) {
+        await _apiClient.sendLanUnlinkBestEffort(
+          localIp: candidateIp,
+          chipId: device.chipId,
+          unlinkProof: unlinkProof,
+          port: device.localSwitch?.port ?? 8081,
+        );
       }
       if (_localSwitches != null) {
         final localId = device.localSwitch?.deviceId ?? device.chipId;
@@ -1381,6 +1402,29 @@ final class PlatformFleetController extends ChangeNotifier {
         final idx = _findCloudDeviceIndex(evt.deviceId, evt.chipId);
         if (idx >= 0) {
           final current = _cloudDevices[idx];
+          if (evt.status.toLowerCase() == 'unlinked') {
+            _cancelCommandTimerForDevice(current.id);
+            _commandStatesByDevice.remove(current.id);
+            _preCommandMetricsByDevice.remove(current.id);
+            _explicitTimersByDeviceId.remove(current.id);
+            _firmwareAvailabilityByDevice.remove(current.id);
+            _otaProgressByDevice.remove(current.id);
+            if (_localSwitches != null) {
+              final localId = current.localSwitch?.deviceId ?? current.chipId;
+              if (localId.trim().isNotEmpty) {
+                _localSwitches.removeSwitch(localId);
+              }
+            }
+            _cloudDevices = _cloudDevices
+                .where(
+                  (d) =>
+                      d.id != current.id &&
+                      (current.chipId.isEmpty || d.chipId != current.chipId),
+                )
+                .toList();
+            notifyListeners();
+            return;
+          }
           final next = List<PlatformDevice>.of(_cloudDevices);
           next[idx] = current.copyWith(
             operationalStatus: evt.status,

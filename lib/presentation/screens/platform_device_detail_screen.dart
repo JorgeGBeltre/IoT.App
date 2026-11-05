@@ -70,8 +70,8 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
         title: Text(es ? 'Desvincular equipo' : 'Unlink Device'),
         content: Text(
           es
-              ? '¿Deseas desvincular "${device.name}" de tu cuenta? Podrás volver a agregarlo en cualquier momento.'
-              : 'Do you want to unlink "${device.name}" from your account? You can add it again anytime.',
+              ? '¿Deseas desvincular "${device.name}" de tu cuenta? El equipo borrará sus credenciales guardadas y volverá al modo de emparejamiento rápido.'
+              : 'Do you want to unlink "${device.name}" from your account? The device will clear its credentials and return to Quick Pairing mode.',
         ),
         actions: <Widget>[
           TextButton(
