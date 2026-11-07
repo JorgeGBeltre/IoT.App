@@ -1143,7 +1143,7 @@ void main() {
         );
         await fleet.refreshDevices();
 
-        // 1. Single-channel switch starts OFF -> dark #1A1A1A stage + "Apagado"
+        // 1. Single-channel switch starts OFF -> dark #363636 stage + "Apagado"
         await tester.pumpWidget(
           _wrapWithTheme(
             SwitchDetailScreen(
@@ -1156,6 +1156,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Apagado'), findsOneWidget);
+        expect(find.byKey(const Key('switch_detail_auto_btn')), findsOneWidget);
+        expect(find.byKey(const Key('switch_detail_info_btn')), findsOneWidget);
         expect(find.byKey(const Key('switch_detail_all_on_btn')), findsNothing);
         final offContainers = tester
             .widgetList<AnimatedContainer>(find.byType(AnimatedContainer))
@@ -1164,7 +1166,7 @@ void main() {
           offContainers.any(
             (c) =>
                 (c.decoration as BoxDecoration?)?.color ==
-                const Color(0xFF1A1A1A),
+                const Color(0xFF363636),
           ),
           isTrue,
         );
@@ -2066,6 +2068,173 @@ void main() {
         await tester.pump();
         expect(fleet.findById(secondId), isNull);
         expect(fleet.devices, isEmpty);
+
+        fleet.dispose();
+        await signalR.dispose();
+      },
+    );
+
+    testWidgets(
+      'DeviceSettingsScreen projects Current Version, DisplayAsScreen, LAN control, and Logs',
+      (tester) async {
+        final patchPayloads = <Map<String, dynamic>>[];
+        var storedDisplayAs = 'switch';
+        var storedLanControl = true;
+
+        final storage = InMemorySessionStorage(
+          initialSession: UserSession(
+            token: 'jwt-test',
+            refreshToken: 'refresh-test',
+            expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
+            userId: 'u-1',
+            username: 'admin',
+            email: 'admin@iot.local',
+            fullName: 'Admin',
+            tenantId: 't-1',
+            role: 'Admin',
+          ),
+        );
+
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          initialBaseUrl: 'http://10.0.2.2:5000/api/v1',
+          httpClient: MockClient((req) async {
+            if (req.url.path == '/api/v1/devices' && req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': _switchId,
+                    'chipId': 'B81B05BBBC2C',
+                    'name': 'Aire Sala',
+                    'room': 'Sala',
+                    'displayAs': storedDisplayAs,
+                    'lanControlEnabled': storedLanControl,
+                    'pushNoticeEnabled': true,
+                    'offlineAlertEnabled': true,
+                    'firmwareVersion': '1.0.6',
+                    'model': 'Relay-WiFi-1CH',
+                    'operationalStatus': 'Online',
+                    'capabilities': <String>['Switch'],
+                    'latestMetrics': <String, dynamic>{'switch': true},
+                  },
+                ]),
+                200,
+              );
+            }
+            if (req.url.path == '/api/v1/devices/$_switchId' &&
+                req.method == 'PATCH') {
+              final body = jsonDecode(req.body) as Map<String, dynamic>;
+              patchPayloads.add(body);
+              if (body['displayAs'] != null) {
+                storedDisplayAs = body['displayAs'].toString();
+              }
+              if (body['lanControlEnabled'] is bool) {
+                storedLanControl = body['lanControlEnabled'] as bool;
+              }
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'id': _switchId,
+                  'chipId': 'B81B05BBBC2C',
+                  'name': 'Aire Sala',
+                  'room': 'Sala',
+                  'displayAs': storedDisplayAs,
+                  'lanControlEnabled': storedLanControl,
+                  'pushNoticeEnabled': true,
+                  'offlineAlertEnabled': true,
+                  'firmwareVersion': '1.0.6',
+                  'model': 'Relay-WiFi-1CH',
+                  'operationalStatus': 'Online',
+                  'capabilities': <String>['Switch'],
+                  'latestMetrics': <String, dynamic>{'switch': true},
+                }),
+                200,
+              );
+            }
+            if (req.url.path.endsWith('/firmware/available')) {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'deviceId': _switchId,
+                  'currentVersion': '1.0.6',
+                  'updateAvailable': false,
+                }),
+                200,
+              );
+            }
+            if (req.url.path == '/api/v1/events' && req.method == 'GET') {
+              return http.Response(
+                jsonEncode(<Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': 'ev-1',
+                    'deviceId': _switchId,
+                    'eventType': 'command',
+                    'severity': 'info',
+                    'title': 'Encendido ejecutado',
+                    'message': 'Canal 1 confirmado en estado ON.',
+                    'timestampUtc': '2026-11-07T14:00:00Z',
+                  },
+                ]),
+                200,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        );
+
+        final signalR = FleetSignalRService(enableAutoReconnect: false);
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: signalR,
+        );
+        await fleet.refreshDevices();
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            DeviceSettingsScreen(
+              deviceId: _switchId,
+              platformDeviceId: _switchId,
+              platformFleetController: fleet,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Versión actual: 1.0.6'), findsOneWidget);
+        expect(find.text('Última versión'), findsOneWidget);
+        expect(find.text('Mostrar como'), findsOneWidget);
+        expect(find.text('Interruptor'), findsOneWidget);
+        expect(find.text('Control LAN'), findsOneWidget);
+
+        // Open DisplayAsScreen -> select Ventilador -> tap Guardar
+        await tester.tap(find.byKey(const Key('device_settings_display_as_tile')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('display_as_option_fan')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('display_as_option_fan')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('display_as_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(patchPayloads.any((p) => p['displayAs'] == 'fan'), isTrue);
+        expect(find.text('Ventilador'), findsOneWidget);
+
+        // Toggle LAN control -> persists false
+        await tester.tap(
+          find.byKey(const Key('device_settings_lan_control_switch')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          patchPayloads.any((p) => p['lanControlEnabled'] == false),
+          isTrue,
+        );
+
+        // Open Logs -> displays real event from /api/v1/events
+        await tester.ensureVisible(
+          find.byKey(const Key('device_settings_logs_tile')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('device_settings_logs_tile')));
+        await tester.pumpAndSettle();
+        expect(find.text('Encendido ejecutado'), findsOneWidget);
+        expect(find.text('Canal 1 confirmado en estado ON.'), findsOneWidget);
 
         fleet.dispose();
         await signalR.dispose();

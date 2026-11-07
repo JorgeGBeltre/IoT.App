@@ -249,6 +249,40 @@ final class DeviceOtaProgressState {
   final String? errorMessage;
 }
 
+/// Device activity / command / connectivity event returned by `GET /api/v1/events`.
+final class DeviceEventLogItem {
+  const DeviceEventLogItem({
+    required this.id,
+    required this.eventType,
+    required this.severity,
+    required this.title,
+    required this.message,
+    required this.timestampUtc,
+  });
+
+  final String id;
+  final String eventType;
+  final String severity;
+  final String title;
+  final String message;
+  final DateTime timestampUtc;
+
+  factory DeviceEventLogItem.fromJson(Map<String, dynamic> json) {
+    final rawTime = json['timestampUtc'] ?? json['createdAt'] ?? json['timestamp'];
+    final ts = rawTime != null
+        ? (DateTime.tryParse(rawTime.toString())?.toUtc() ?? DateTime.now().toUtc())
+        : DateTime.now().toUtc();
+    return DeviceEventLogItem(
+      id: (json['id'] ?? '').toString(),
+      eventType: (json['eventType'] ?? 'system').toString(),
+      severity: (json['severity'] ?? 'info').toString(),
+      title: (json['title'] ?? '').toString(),
+      message: (json['message'] ?? '').toString(),
+      timestampUtc: ts,
+    );
+  }
+}
+
 /// High-level device category resolved from capabilities, model, and metrics.
 enum PlatformDeviceCategory {
   smartSwitch,
@@ -266,6 +300,12 @@ final class PlatformDevice {
     required this.name,
     this.macAddress = '',
     this.room = '',
+    this.displayAs = '',
+    this.lanControlEnabled = true,
+    this.pushNoticeEnabled = true,
+    this.offlineAlertEnabled = true,
+    this.explicitFirmwareVersion = '',
+    this.deviceSettings = const <String, String>{},
     this.model = '',
     this.manufacturer = '',
     this.operationalStatus = 'Offline',
@@ -284,6 +324,12 @@ final class PlatformDevice {
   final String macAddress;
   final String name;
   final String room;
+  final String displayAs;
+  final bool lanControlEnabled;
+  final bool pushNoticeEnabled;
+  final bool offlineAlertEnabled;
+  final String explicitFirmwareVersion;
+  final Map<String, String> deviceSettings;
   final String model;
   final String manufacturer;
   final String operationalStatus;
@@ -422,29 +468,43 @@ final class PlatformDevice {
       localSwitch?.telemetry?.activePowerW;
 
   StartupMode get startupMode {
+    final raw = latestMetrics['startup'] ??
+        latestMetrics['startup_mode'] ??
+        deviceSettings['startup'];
+    if (raw != null && raw.toString().trim().isNotEmpty) {
+      return StartupMode.fromWire(raw.toString());
+    }
     if (localSwitch != null) return localSwitch!.startupMode;
-    final raw = latestMetrics['startup'] ?? latestMetrics['startup_mode'];
-    return StartupMode.fromWire(raw?.toString());
+    return StartupMode.off;
   }
 
   PulseConfig get pulseConfig {
+    final rawEn = latestMetrics['pulse'] ??
+        latestMetrics['pulse_enabled'] ??
+        deviceSettings['pulse'];
+    final rawWidth = latestMetrics['pulseWidth'] ??
+        latestMetrics['pulse_width_ms'] ??
+        deviceSettings['pulseWidth'];
+    if (rawEn != null || rawWidth != null) {
+      final widthMs = rawWidth is num
+          ? rawWidth.toInt()
+          : (int.tryParse(rawWidth?.toString() ?? '') ?? 1000);
+      return PulseConfig(
+        enabled: _truthyMetric(rawEn),
+        widthMs: widthMs >= 500 ? widthMs : 1000,
+      );
+    }
     if (localSwitch != null) return localSwitch!.pulse;
-    final rawEn = latestMetrics['pulse'] ?? latestMetrics['pulse_enabled'];
-    final rawWidth = latestMetrics['pulseWidth'] ?? latestMetrics['pulse_width_ms'];
-    final widthMs = rawWidth is num
-        ? rawWidth.toInt()
-        : (int.tryParse(rawWidth?.toString() ?? '') ?? 1000);
-    return PulseConfig(
-      enabled: _truthyMetric(rawEn),
-      widthMs: widthMs >= 500 ? widthMs : 1000,
-    );
+    return PulseConfig.disabledDefault;
   }
 
   bool get sledOnline {
+    final raw = latestMetrics['sledOnline'] ??
+        latestMetrics['sled_online'] ??
+        deviceSettings['sledOnline'];
+    if (raw != null) return _truthyMetric(raw);
     if (localSwitch != null) return localSwitch!.sledOnline;
-    final raw = latestMetrics['sledOnline'] ?? latestMetrics['sled_online'];
-    if (raw == null) return true;
-    return _truthyMetric(raw);
+    return true;
   }
 
   int? get rssiDbm {
@@ -454,6 +514,9 @@ final class PlatformDevice {
   }
 
   String get firmwareVersion {
+    if (explicitFirmwareVersion.trim().isNotEmpty) {
+      return explicitFirmwareVersion.trim();
+    }
     final raw = latestMetrics['fw_version'] ??
         latestMetrics['firmwareVersion'] ??
         latestMetrics['firmware_version'];
@@ -643,6 +706,12 @@ final class PlatformDevice {
     String? macAddress,
     String? name,
     String? room,
+    String? displayAs,
+    bool? lanControlEnabled,
+    bool? pushNoticeEnabled,
+    bool? offlineAlertEnabled,
+    String? explicitFirmwareVersion,
+    Map<String, String>? deviceSettings,
     String? model,
     String? manufacturer,
     String? operationalStatus,
@@ -661,6 +730,13 @@ final class PlatformDevice {
       macAddress: macAddress ?? this.macAddress,
       name: name ?? this.name,
       room: room ?? this.room,
+      displayAs: displayAs ?? this.displayAs,
+      lanControlEnabled: lanControlEnabled ?? this.lanControlEnabled,
+      pushNoticeEnabled: pushNoticeEnabled ?? this.pushNoticeEnabled,
+      offlineAlertEnabled: offlineAlertEnabled ?? this.offlineAlertEnabled,
+      explicitFirmwareVersion:
+          explicitFirmwareVersion ?? this.explicitFirmwareVersion,
+      deviceSettings: deviceSettings ?? this.deviceSettings,
       model: model ?? this.model,
       manufacturer: manufacturer ?? this.manufacturer,
       operationalStatus: operationalStatus ?? this.operationalStatus,
@@ -699,6 +775,26 @@ final class PlatformDevice {
       metrics['channel_count'] = dtoChannels.round();
     }
 
+    final rawSettings = json['deviceSettings'];
+    final settingsMap = <String, String>{};
+    if (rawSettings is Map) {
+      for (final entry in rawSettings.entries) {
+        if (entry.value != null) {
+          settingsMap[entry.key.toString()] = entry.value.toString();
+        }
+      }
+    }
+
+    bool parseFlag(Object? raw, {bool fallback = true}) {
+      if (raw == null) return fallback;
+      if (raw is bool) return raw;
+      if (raw is num) return raw != 0;
+      final s = raw.toString().trim().toLowerCase();
+      if (s == 'false' || s == '0' || s == 'off') return false;
+      if (s == 'true' || s == '1' || s == 'on') return true;
+      return fallback;
+    }
+
     DevicePosition? pos;
     final rawPos = json['latestPosition'];
     if (rawPos is Map<String, dynamic>) {
@@ -724,8 +820,18 @@ final class PlatformDevice {
       chipId: (json['chipId'] ?? '').toString(),
       macAddress: (json['macAddress'] ?? '').toString(),
       name: (json['name'] ?? 'Dispositivo').toString(),
-      room: (json['groupName'] ?? json['room'] ?? localSwitch?.room ?? '')
+      room: (json['room'] ?? json['groupName'] ?? localSwitch?.room ?? '')
           .toString(),
+      displayAs: (json['displayAs'] ?? localSwitch?.displayAs ?? '').toString(),
+      lanControlEnabled: parseFlag(
+        json['lanControlEnabled'],
+        fallback: localSwitch?.lanControlEnabled ?? true,
+      ),
+      pushNoticeEnabled: parseFlag(json['pushNoticeEnabled'], fallback: true),
+      offlineAlertEnabled:
+          parseFlag(json['offlineAlertEnabled'], fallback: true),
+      explicitFirmwareVersion: (json['firmwareVersion'] ?? '').toString(),
+      deviceSettings: settingsMap,
       model: (json['model'] ?? localSwitch?.model ?? '').toString(),
       manufacturer: (json['manufacturer'] ?? '').toString(),
       operationalStatus: (json['operationalStatus'] ?? 'Offline').toString(),
@@ -745,6 +851,9 @@ final class PlatformDevice {
       chipId: sw.deviceId,
       name: sw.name,
       room: sw.room,
+      displayAs: sw.displayAs,
+      lanControlEnabled: sw.lanControlEnabled,
+      explicitFirmwareVersion: sw.firmwareVersion,
       model: sw.model,
       operationalStatus: sw.onlineLan ? 'Online' : 'Offline',
       capabilities: const <String>['Switch', 'Telemetry'],
@@ -804,6 +913,8 @@ final class PlatformDevice {
         name: name.trim().isNotEmpty ? name : local.name,
         hostIp: local.hostIp.trim().isNotEmpty ? local.hostIp : resolvedIp,
         room: room.trim().isNotEmpty ? room : local.room,
+        displayAs: displayAs.trim().isNotEmpty ? displayAs : local.displayAs,
+        lanControlEnabled: lanControlEnabled,
         model: model.trim().isNotEmpty ? model : local.model,
         firmwareVersion:
             firmwareVersion.isNotEmpty ? firmwareVersion : local.firmwareVersion,
@@ -811,6 +922,9 @@ final class PlatformDevice {
         channelCount: totalCh,
         channelStates: resolvedChStates,
         stateVersion: stateVersion,
+        startupMode: startupMode,
+        pulse: pulseConfig,
+        sledOnline: sledOnline,
         ssid: resolvedSsid.isNotEmpty ? resolvedSsid : local.ssid,
         timers: resolvedTimers,
         telemetry: powerTelemetry ?? local.telemetry,
@@ -821,6 +935,8 @@ final class PlatformDevice {
       name: name,
       hostIp: resolvedIp,
       room: room,
+      displayAs: displayAs,
+      lanControlEnabled: lanControlEnabled,
       model: model.trim().isNotEmpty ? model : 'Smart Switch',
       firmwareVersion:
           firmwareVersion.isNotEmpty ? firmwareVersion : '1.0.0',

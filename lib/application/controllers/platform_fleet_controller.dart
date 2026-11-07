@@ -290,6 +290,7 @@ final class PlatformFleetController extends ChangeNotifier {
       final isCloudDevice = _isCloudManagedDevice(device);
 
       if (!isCloudDevice &&
+          device.lanControlEnabled &&
           device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null) {
@@ -365,6 +366,7 @@ final class PlatformFleetController extends ChangeNotifier {
       final failure = res.failureOrNull!;
       final canFallbackLan = (failure is TransportFailure ||
               failure is TimeoutFailure) &&
+          device.lanControlEnabled &&
           device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null;
@@ -434,6 +436,7 @@ final class PlatformFleetController extends ChangeNotifier {
       final isCloudDevice = _isCloudManagedDevice(device);
 
       if (!isCloudDevice &&
+          device.lanControlEnabled &&
           device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null) {
@@ -499,6 +502,7 @@ final class PlatformFleetController extends ChangeNotifier {
       final failure = res.failureOrNull!;
       final canFallbackLan = (failure is TransportFailure ||
               failure is TimeoutFailure) &&
+          device.lanControlEnabled &&
           device.localSwitch != null &&
           device.localSwitch!.onlineLan &&
           _localSwitches != null;
@@ -949,34 +953,100 @@ final class PlatformFleetController extends ChangeNotifier {
     PlatformDevice device, {
     required String name,
     required String room,
+  }) {
+    return updateDevicePreferences(
+      device,
+      name: name,
+      room: room,
+    );
+  }
+
+  Future<Result<PlatformDevice>> updateDevicePreferences(
+    PlatformDevice device, {
+    String? name,
+    String? room,
+    String? displayAs,
+    bool? lanControlEnabled,
+    bool? pushNoticeEnabled,
+    bool? offlineAlertEnabled,
   }) async {
     _busyDeviceIds.add(device.id);
     notifyListeners();
     try {
       if (device.localSwitch != null && _localSwitches != null) {
-        await _localSwitches.renameAndAssignRoom(
-          device.localSwitch!,
-          name: name,
-          room: room,
+        if (name != null || room != null) {
+          await _localSwitches.renameAndAssignRoom(
+            device.localSwitch!,
+            name: name ?? device.name,
+            room: room ?? device.room,
+          );
+        }
+        final mirrored = _localSwitches.findById(
+          device.chipId.isNotEmpty ? device.chipId : device.id,
         );
+        if (mirrored != null) {
+          _localSwitches.upsertProvisionedSwitch(
+            mirrored.copyWith(
+              name: name?.trim(),
+              room: room?.trim(),
+              displayAs: displayAs?.trim(),
+              lanControlEnabled: lanControlEnabled,
+            ),
+          );
+        }
       }
+
       if (!_looksLikeUuid(device.id)) {
-        final updated = device.copyWith(name: name.trim(), room: room.trim());
+        final updated = device.copyWith(
+          name: name?.trim() ?? device.name,
+          room: room?.trim() ?? device.room,
+          displayAs: displayAs?.trim() ?? device.displayAs,
+          lanControlEnabled: lanControlEnabled ?? device.lanControlEnabled,
+          pushNoticeEnabled: pushNoticeEnabled ?? device.pushNoticeEnabled,
+          offlineAlertEnabled:
+              offlineAlertEnabled ?? device.offlineAlertEnabled,
+        );
         return Ok(updated);
       }
+
       final res = await _apiClient.updateDevice(
         deviceId: device.id,
         name: name,
         room: room,
+        displayAs: displayAs,
+        lanControlEnabled: lanControlEnabled,
+        pushNoticeEnabled: pushNoticeEnabled,
+        offlineAlertEnabled: offlineAlertEnabled,
       );
       if (res case Ok(:final value)) {
-        upsertDevice(value);
+        final prev = findById(device.id);
+        final merged = prev != null
+            ? value.copyWith(
+                latestMetrics: value.latestMetrics.isNotEmpty
+                    ? value.latestMetrics
+                    : prev.latestMetrics,
+                timers: value.timers.isNotEmpty ? value.timers : prev.timers,
+                localSwitch: value.localSwitch ?? prev.localSwitch,
+              )
+            : value;
+        upsertDevice(merged);
+        return Ok(merged);
       }
       return res;
     } finally {
       _busyDeviceIds.remove(device.id);
       notifyListeners();
     }
+  }
+
+  Future<Result<List<DeviceEventLogItem>>> loadDeviceEvents(
+    PlatformDevice device, {
+    int limit = 60,
+  }) async {
+    if (!_looksLikeUuid(device.id)) {
+      return const Ok(<DeviceEventLogItem>[]);
+    }
+    return _apiClient.getDeviceEvents(device.id, limit: limit);
   }
 
   Future<Result<void>> unbindDevice(PlatformDevice device) async {

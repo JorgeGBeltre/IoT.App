@@ -778,6 +778,10 @@ final class IotApiClient {
     required String deviceId,
     String? name,
     String? room,
+    String? displayAs,
+    bool? lanControlEnabled,
+    bool? pushNoticeEnabled,
+    bool? offlineAlertEnabled,
     String? model,
     String? manufacturer,
   }) async {
@@ -785,6 +789,11 @@ final class IotApiClient {
       final body = <String, dynamic>{
         if (name != null) 'name': name.trim(),
         if (room != null) 'room': room.trim(),
+        if (displayAs != null) 'displayAs': displayAs.trim(),
+        if (lanControlEnabled != null) 'lanControlEnabled': lanControlEnabled,
+        if (pushNoticeEnabled != null) 'pushNoticeEnabled': pushNoticeEnabled,
+        if (offlineAlertEnabled != null)
+          'offlineAlertEnabled': offlineAlertEnabled,
         if (model != null) 'model': model.trim(),
         if (manufacturer != null) 'manufacturer': manufacturer.trim(),
       };
@@ -805,6 +814,50 @@ final class IotApiClient {
       return Ok(PlatformDevice.fromJson(decoded));
     } catch (e) {
       return Err(TransportFailure('No se pudo actualizar el dispositivo: $e'));
+    }
+  }
+
+  Future<Result<List<DeviceEventLogItem>>> getDeviceEvents(
+    String deviceId, {
+    int limit = 60,
+  }) async {
+    try {
+      final res = await _sendAuthorized(
+        (headers) => _http.get(
+          _uri('/events', <String, String>{
+            'deviceId': deviceId,
+            'limit': limit.toString(),
+          }),
+          headers: headers,
+        ),
+      );
+      if (res.statusCode != 200) {
+        return Err(TransportFailure(_extractErrorMessage(res)));
+      }
+      final decoded = jsonDecode(res.body);
+      final List<dynamic> rawItems;
+      if (decoded is List) {
+        rawItems = decoded;
+      } else if (decoded is Map && decoded['items'] is List) {
+        rawItems = decoded['items'] as List<dynamic>;
+      } else {
+        return const Ok(<DeviceEventLogItem>[]);
+      }
+      final events = <DeviceEventLogItem>[];
+      for (final item in rawItems) {
+        if (item is Map<String, dynamic>) {
+          events.add(DeviceEventLogItem.fromJson(item));
+        } else if (item is Map) {
+          events.add(
+            DeviceEventLogItem.fromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+          );
+        }
+      }
+      return Ok(events);
+    } catch (e) {
+      return Err(TransportFailure('No se pudieron cargar los registros: $e'));
     }
   }
 

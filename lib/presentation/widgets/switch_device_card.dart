@@ -4,6 +4,7 @@ import '../../domain/entities/switch_device.dart';
 import '../l10n/app_strings.dart';
 import '../theme/app_tokens.dart';
 import 'app_assets.dart';
+import 'display_as_catalog.dart';
 import 'power_telemetry_strip.dart';
 
 /// `IoT.App` device card (`#FFFFFF` on `#F6F7FB` in Light mode)
@@ -50,26 +51,35 @@ class SwitchDeviceCard extends StatelessWidget {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    Container(
-                      width: 50,
-                      height: 50,
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: device.onlineLan
-                            ? p.brandTintFill.withValues(
-                                alpha: p.isDark ? 0.85 : 0.65,
-                              )
-                            : p.elevatedInput,
-                        borderRadius:
-                            BorderRadius.circular(AppTokens.radiusMd),
+                    if (device.displayAs.trim().isNotEmpty &&
+                        normalizeDisplayAsKey(device.displayAs) != 'switch')
+                      DisplayAsIconBadge(
+                        displayAs: device.displayAs,
+                        size: 50,
+                        iconSize: 25,
+                        dimmed: !device.onlineLan,
+                      )
+                    else
+                      Container(
+                        width: 50,
+                        height: 50,
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: device.onlineLan
+                              ? p.brandTintFill.withValues(
+                                  alpha: p.isDark ? 0.85 : 0.65,
+                                )
+                              : p.elevatedInput,
+                          borderRadius:
+                              BorderRadius.circular(AppTokens.radiusMd),
+                        ),
+                        child: Image.asset(
+                          device.onlineLan
+                              ? AppAssets.uiid32ListOnline
+                              : AppAssets.uiid32ListOffline,
+                          fit: BoxFit.contain,
+                        ),
                       ),
-                      child: Image.asset(
-                        device.onlineLan
-                            ? AppAssets.uiid32ListOnline
-                            : AppAssets.uiid32ListOffline,
-                        fit: BoxFit.contain,
-                      ),
-                    ),
                     const SizedBox(width: AppTokens.spaceMd),
                     Expanded(
                       child: Column(

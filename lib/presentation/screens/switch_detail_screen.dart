@@ -13,19 +13,21 @@ import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
+import '../widgets/display_as_catalog.dart';
 import '../widgets/power_telemetry_strip.dart';
 import 'device_settings_screen.dart';
 import 'power_statistics_screen.dart';
 import 'schedule_timer_screen.dart';
 
-/// Official Smart Switch operational control screen unifying Cloud (`IoT.Api`
-/// + SignalR + MQTT) and local LAN (`:8081/zeroconf/*`):
-/// - Reactive full-screen OFF (`#1A1A1A`) / ON (`#FFFFFF` + `#CCE0FF`) stage
-/// - Automatic `1..16` actuator/relay channel detection and control
-/// - Live electrical telemetry strip & energy statistics (when supported)
-/// - Bottom action bar (`Programación`, `Temporizador`, `Ciclo`, plus
-///   `Encender todo` / `Apagar todo` on multi-channel switches)
-/// - Dedicated `...` trigger opening `DeviceSettingsScreen` (`Ajustes del dispositivo`)
+/// Smart Switch operational control screen unifying Cloud (`IoT.Api` + SignalR
+/// + MQTT) and local LAN (`:8081/zeroconf/*`):
+/// - Clean top header with device title, `𝑖` technical sheet, and `...` settings
+/// - Reactive full-screen OFF (`#363636`) / ON (`#FFFFFF`) stage
+/// - Double-layered physical rocker squircle keycap (`#64AEFF` + `#FFFFFF` ON,
+///   `#474747` + `#EAEAEA` OFF) across `1..16` channels
+/// - Flat bottom dock (`Auto`, `Programación`, `Temporizador`, `Ciclo`, plus
+///   `Encender todo` / `Apagar todo` on multi-channel switches) with circular
+///   red `#F1524B` active count badges
 class SwitchDetailScreen extends StatefulWidget {
   const SwitchDetailScreen({
     super.key,
@@ -42,16 +44,21 @@ class SwitchDetailScreen extends StatefulWidget {
   final String? platformDeviceId;
   final ProvisioningManager? provisioningManager;
 
-  // Stage design tokens aligned with tactile switch reference
-  static const Color _inkPrimary = Color(0xFF010A14);
-  static const Color _stageLightBg = Color(0xFFFFFFFF);
-  static const Color _stageDarkOffBg = Color(0xFF1A1A1A);
-  static const Color _stageDarkThemeLitBg = Color(0xFF101929);
-  static const Color _squircleOnFill = Color(0xFFCCE0FF);
-  static const Color _squircleOffFill = Color(0xFF333333);
-  static const Color _iconOffColor = Color(0xFF888888);
-  static const Color _dockOffText = Color(0xFFCCCCCC);
-  static const Color _lightBodyText = Color(0xFF2F3640);
+  static const Color stageLightBg = Color(0xFFFFFFFF);
+  static const Color stageDarkOffBg = Color(0xFF363636);
+  static const Color stageDarkThemeLitBg = Color(0xFF161E2C);
+
+  static const Color _bezelOnColor = Color(0xFF64AEFF);
+  static const Color _bezelOffColor = Color(0xFF474747);
+  static const Color _keycapOnColor = Color(0xFFFFFFFF);
+  static const Color _keycapOffColor = Color(0xFFEAEAEA);
+  static const Color _glyphOnColor = Color(0xFF64AEFF);
+  static const Color _glyphOffColor = Color(0xFFC2C2C2);
+  static const Color _dockIconLightStage = Color(0xFFB0B5BC);
+  static const Color _dockTextLightStage = Color(0xFF8C929B);
+  static const Color _dockIconDarkStage = Color(0xFFA6A6A6);
+  static const Color _dockTextDarkStage = Color(0xFFAFAFAF);
+  static const Color _badgeRed = Color(0xFFF1524B);
 
   @override
   State<SwitchDetailScreen> createState() => _SwitchDetailScreenState();
@@ -69,6 +76,23 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
         unawaited(pfc.loadDeviceTimers(pDev));
       }
     });
+  }
+
+  void _openInchingAuto(
+    BuildContext context,
+    SwitchDevice device,
+    PlatformDevice? platformDev,
+  ) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => InchingSettingsScreen(
+          deviceId: device.deviceId,
+          fleetController: widget.fleetController,
+          platformFleetController: widget.platformFleetController,
+          platformDeviceId: platformDev?.id,
+        ),
+      ),
+    );
   }
 
   void _openTimers(
@@ -134,6 +158,168 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
           provisioningManager: widget.provisioningManager,
         ),
       ),
+    );
+  }
+
+  void _showDeviceInfoSheet(
+    BuildContext context,
+    SwitchDevice device,
+    PlatformDevice? platformDev, {
+    required bool isOnlineAny,
+    required bool isEs,
+  }) {
+    final p = context.palette;
+    final displayOpt = resolveDisplayAsOption(
+      platformDev?.displayAs.isNotEmpty == true
+          ? platformDev!.displayAs
+          : device.displayAs,
+    );
+    final fwLabel = (platformDev?.firmwareVersion.isNotEmpty == true
+            ? platformDev!.firmwareVersion
+            : device.firmwareVersion)
+        .replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+    final wifiLabel = (platformDev?.effectiveWifiSsid.isNotEmpty == true
+            ? platformDev!.effectiveWifiSsid
+            : (device.ssid ?? ''))
+        .trim();
+    final ipLabel = (platformDev?.effectiveLocalIp.isNotEmpty == true
+            ? platformDev!.effectiveLocalIp
+            : device.hostIp)
+        .trim();
+    final chipLabel = (platformDev?.chipId.isNotEmpty == true
+            ? platformDev!.chipId
+            : device.deviceId)
+        .trim();
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.cardSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        Widget row(String label, String value, {bool mono = false}) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 13.5, color: p.textSecondary),
+                ),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    value,
+                    textAlign: TextAlign.right,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: mono ? AppTokens.fontNumbers : null,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: p.dividerLine,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    DisplayAsIconBadge(
+                      displayAs: displayOpt.key,
+                      size: 42,
+                      iconSize: 22,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            device.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            isOnlineAny
+                                ? (isEs ? 'En línea' : 'Online')
+                                : (isEs ? 'Sin conexión' : 'Offline'),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: isOnlineAny
+                                  ? p.statusOnline
+                                  : p.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Divider(color: p.dividerLine, height: 1),
+                const SizedBox(height: 6),
+                row(
+                  isEs ? 'Mostrar como' : 'Display As',
+                  displayOpt.label(isEs: isEs),
+                ),
+                row(isEs ? 'Modelo' : 'Model', device.model),
+                if (fwLabel.isNotEmpty)
+                  row(
+                    isEs ? 'Versión actual' : 'Current Version',
+                    fwLabel,
+                    mono: true,
+                  ),
+                row(
+                  isEs ? 'Identificador' : 'Device ID',
+                  chipLabel,
+                  mono: true,
+                ),
+                row(
+                  isEs ? 'Ubicación' : 'Location',
+                  device.room.isNotEmpty
+                      ? device.room
+                      : (isEs ? 'Sin asignar' : 'Unassigned'),
+                ),
+                if (wifiLabel.isNotEmpty)
+                  row(isEs ? 'Red Wi-Fi' : 'Wi-Fi Network', wifiLabel),
+                if (ipLabel.isNotEmpty)
+                  row(isEs ? 'Dirección IP local' : 'Local IP', ipLabel, mono: true),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -255,7 +441,6 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
     final p = context.palette;
     final uiPrefs = UiPreferencesScope.of(context);
     final s = uiPrefs.strings;
-    final lang = uiPrefs.language;
 
     final listenables = <Listenable>[
       if (widget.fleetController != null) widget.fleetController!,
@@ -323,505 +508,459 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
         final isDarkSurface = allOff || p.isDark;
 
         final stageBg = allOff
-            ? SwitchDetailScreen._stageDarkOffBg
+            ? SwitchDetailScreen.stageDarkOffBg
             : (p.isDark
-                ? SwitchDetailScreen._stageDarkThemeLitBg
-                : SwitchDetailScreen._stageLightBg);
-        final primaryTextColor =
-            isDarkSurface ? Colors.white : SwitchDetailScreen._lightBodyText;
-        final secondaryTextColor = isDarkSurface
-            ? const Color(0xFFA8B0BC)
-            : const Color(0xFF6B7280);
-        final pillSurfaceColor = isDarkSurface
-            ? Colors.white.withValues(alpha: 0.08)
-            : const Color(0xFFF1F5F9);
-        final dockForegroundColor = allOff
-            ? SwitchDetailScreen._dockOffText
-            : (p.isDark ? const Color(0xFFE2E8F0) : SwitchDetailScreen._inkPrimary);
+                ? SwitchDetailScreen.stageDarkThemeLitBg
+                : SwitchDetailScreen.stageLightBg);
+
+        // Clean top header bar: crisp white in Light mode even when stage is #363636 OFF
+        final headerBg = p.isDark
+            ? const Color(0xFF20252E)
+            : const Color(0xFFFFFFFF);
+        final headerFg = p.isDark ? Colors.white : const Color(0xFF1A1D21);
+        final headerSubFg =
+            p.isDark ? const Color(0xFF94A3B8) : const Color(0xFF7B818A);
+
+        final stagePrimaryText =
+            isDarkSurface ? Colors.white : const Color(0xFF2F3640);
+        final stageSecondaryText = isDarkSurface
+            ? const Color(0xFFA8AEB8)
+            : const Color(0xFF8C929B);
+        final dockIconColor = isDarkSurface
+            ? SwitchDetailScreen._dockIconDarkStage
+            : SwitchDetailScreen._dockIconLightStage;
+        final dockLabelColor = isDarkSurface
+            ? SwitchDetailScreen._dockTextDarkStage
+            : SwitchDetailScreen._dockTextLightStage;
 
         final hasPowerTelemetry = device.telemetry != null;
 
-        final statusText = device.onlineLan && isOnlineCloud
-            ? (s.isEs ? 'En línea • Red local' : 'Online • Local LAN')
-            : device.onlineLan
-                ? (s.isEs ? 'En línea (Red local)' : 'Online (LAN)')
-                : isOnlineCloud
-                    ? PresentationLabels.formatOperationalStatus(
-                        enrichedPlatform!.operationalStatus,
-                        language: lang,
-                      )
-                    : (s.isEs ? 'Sin conexión' : 'Offline');
+        final activeRepeatCount = device.timers
+            .where((t) => t.type == TimerRepeatType.repeat && t.enabled)
+            .length;
+        final activeOnceCount = device.timers
+            .where((t) => t.type == TimerRepeatType.once && t.enabled)
+            .length;
+        final activeLoopCount = device.timers
+            .where((t) => t.type == TimerRepeatType.duration && t.enabled)
+            .length;
+        final activeAutoCount = device.pulse.enabled ? 1 : 0;
 
-        final secondaryMeta = enrichedPlatform?.lastCommunication != null
-            ? PresentationLabels.formatRelativeUpdate(
-                enrichedPlatform!.lastCommunication,
-                language: lang,
-              )
-            : (device.rssiDbm != null ? '${device.rssiDbm} dBm' : null);
-
-        final effectiveTheme = Theme.of(context).copyWith(
-          extensions: <ThemeExtension<dynamic>>[
-            isDarkSurface ? IotAppPalette.dark : p,
-          ],
-        );
-
-        return Theme(
-          data: effectiveTheme,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 360),
-            curve: Curves.easeInOutCubic,
-            color: stageBg,
-            child: Scaffold(
-              backgroundColor: Colors.transparent,
-              appBar: AppBar(
-                backgroundColor: Colors.transparent,
-                surfaceTintColor: Colors.transparent,
-                elevation: 0,
-                scrolledUnderElevation: 0,
-                systemOverlayStyle: isDarkSurface
-                    ? SystemUiOverlayStyle.light
-                    : SystemUiOverlayStyle.dark,
-                iconTheme: IconThemeData(color: primaryTextColor),
-                titleSpacing: 4,
-                title: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      device.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: primaryTextColor,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: isOnlineAny
-                                ? p.statusOnline
-                                : secondaryTextColor,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            channelCount > 1
-                                ? '$statusText • ${s.isEs ? "$channelCount canales" : "$channelCount channels"}'
-                                : statusText,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: isOnlineAny
-                                  ? p.statusOnline
-                                  : secondaryTextColor,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                actions: <Widget>[
-                  IconButton(
-                    key: const Key('switch_detail_settings_btn'),
-                    tooltip: s.deviceSettingsTitle,
-                    onPressed: () =>
-                        _openSettings(context, device, enrichedPlatform),
-                    icon: Icon(
-                      Icons.more_horiz_rounded,
-                      size: 24,
-                      color: primaryTextColor,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                ],
+        return Scaffold(
+          backgroundColor: stageBg,
+          appBar: AppBar(
+            backgroundColor: headerBg,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            systemOverlayStyle: p.isDark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark,
+            iconTheme: IconThemeData(color: headerFg),
+            titleSpacing: 4,
+            title: Text(
+              device.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w500,
+                color: headerFg,
               ),
-              body: SafeArea(
-                top: false,
-                child: RefreshIndicator(
-                  onRefresh: () => _refreshStatus(device, enrichedPlatform),
-                  child: LayoutBuilder(
-                    builder: (context, viewport) {
-                      return SingleChildScrollView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.fromLTRB(
-                          AppTokens.spaceLg,
-                          AppTokens.spaceSm,
-                          AppTokens.spaceLg,
-                          AppTokens.spaceLg,
+            ),
+            actions: <Widget>[
+              IconButton(
+                key: const Key('switch_detail_info_btn'),
+                tooltip: s.isEs ? 'Información del equipo' : 'Device Info',
+                onPressed: () => _showDeviceInfoSheet(
+                  context,
+                  device,
+                  enrichedPlatform,
+                  isOnlineAny: isOnlineAny,
+                  isEs: s.isEs,
+                ),
+                icon: Text(
+                  'i',
+                  style: TextStyle(
+                    fontSize: 21,
+                    fontStyle: FontStyle.italic,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'serif',
+                    color: headerSubFg,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const Key('switch_detail_settings_btn'),
+                tooltip: s.deviceSettingsTitle,
+                onPressed: () =>
+                    _openSettings(context, device, enrichedPlatform),
+                icon: Icon(
+                  Icons.more_horiz_rounded,
+                  size: 24,
+                  color: headerSubFg,
+                ),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
+          body: AnimatedContainer(
+            duration: const Duration(milliseconds: 320),
+            curve: Curves.easeInOutCubic,
+            decoration: BoxDecoration(color: stageBg),
+            child: SafeArea(
+              top: false,
+              child: RefreshIndicator(
+                onRefresh: () => _refreshStatus(device, enrichedPlatform),
+                child: LayoutBuilder(
+                  builder: (context, viewport) {
+                    return SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(
+                        AppTokens.spaceLg,
+                        AppTokens.spaceMd,
+                        AppTokens.spaceLg,
+                        AppTokens.spaceLg,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: (viewport.maxHeight -
+                                  AppTokens.spaceMd -
+                                  AppTokens.spaceLg)
+                              .clamp(0.0, double.infinity),
                         ),
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            minHeight: (viewport.maxHeight -
-                                    AppTokens.spaceSm -
-                                    AppTokens.spaceLg)
-                                .clamp(0.0, double.infinity),
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: <Widget>[
-                              // Top metadata strip (Room + relative timestamp)
-                              if (device.room.isNotEmpty ||
-                                  secondaryMeta != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(
-                                    top: AppTokens.spaceXs,
-                                  ),
-                                  child: Row(
-                                    children: <Widget>[
-                                      if (device.room.isNotEmpty)
-                                        AnimatedContainer(
-                                          duration:
-                                              const Duration(milliseconds: 300),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 11,
-                                            vertical: 5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: pillSurfaceColor,
-                                            borderRadius: BorderRadius.circular(
-                                              AppTokens.radiusPill,
-                                            ),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: <Widget>[
-                                              Icon(
-                                                Icons.meeting_room_outlined,
-                                                size: 14,
-                                                color: p.brandPrimary,
-                                              ),
-                                              const SizedBox(width: 5),
-                                              Text(
-                                                device.room,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: primaryTextColor,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      const Spacer(),
-                                      if (secondaryMeta != null)
-                                        Text(
-                                          secondaryMeta,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w500,
-                                            color: secondaryTextColor,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                )
-                              else
-                                const SizedBox(height: AppTokens.spaceXs),
-
-                              // Central Tactile Switch Stage (1..16 Actuators)
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: <Widget>[
+                            // Subtle room / offline banner only when relevant
+                            if (!isOnlineAny || device.room.isNotEmpty)
                               Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: AppTokens.space2xl,
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    if (channelCount == 1)
-                                      _TactileSquircleSwitchControl(
-                                        buttonKey: const Key(
-                                          'switch_detail_channel_1_btn',
-                                        ),
-                                        channelNumber: null,
-                                        isOn: channelStates[0],
-                                        busy: isBusy,
-                                        isEs: s.isEs,
-                                        buttonSize: 132,
-                                        borderRadius: 34,
-                                        iconSize: 54,
-                                        labelColor: primaryTextColor,
-                                        secondaryLabelColor: secondaryTextColor,
-                                        onTap: () => _toggleChannel(
-                                          context,
-                                          device,
-                                          enrichedPlatform,
-                                          1,
-                                        ),
-                                      )
-                                    else if (channelCount == 2)
-                                      Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: <Widget>[
-                                          _TactileSquircleSwitchControl(
-                                            buttonKey: const Key(
-                                              'switch_detail_channel_1_btn',
-                                            ),
-                                            channelNumber: 1,
-                                            isOn: channelStates[0],
-                                            busy: isBusy,
-                                            isEs: s.isEs,
-                                            buttonSize: 96,
-                                            borderRadius: 26,
-                                            iconSize: 42,
-                                            labelColor: primaryTextColor,
-                                            secondaryLabelColor:
-                                                secondaryTextColor,
-                                            onTap: () => _toggleChannel(
-                                              context,
-                                              device,
-                                              enrichedPlatform,
-                                              1,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 24),
-                                          _TactileSquircleSwitchControl(
-                                            buttonKey: const Key(
-                                              'switch_detail_channel_2_btn',
-                                            ),
-                                            channelNumber: 2,
-                                            isOn: channelStates[1],
-                                            busy: isBusy,
-                                            isEs: s.isEs,
-                                            buttonSize: 96,
-                                            borderRadius: 26,
-                                            iconSize: 42,
-                                            labelColor: primaryTextColor,
-                                            secondaryLabelColor:
-                                                secondaryTextColor,
-                                            onTap: () => _toggleChannel(
-                                              context,
-                                              device,
-                                              enrichedPlatform,
-                                              2,
-                                            ),
-                                          ),
-                                        ],
-                                      )
-                                    else
-                                      Wrap(
-                                        alignment: WrapAlignment.center,
-                                        spacing: 24,
-                                        runSpacing: 22,
-                                        children: List<Widget>.generate(
-                                          channelCount,
-                                          (idx) {
-                                            final ch = idx + 1;
-                                            return SizedBox(
-                                              width: channelCount <= 4
-                                                  ? 132
-                                                  : 104,
-                                              child:
-                                                  _TactileSquircleSwitchControl(
-                                                buttonKey: Key(
-                                                  'switch_detail_channel_${ch}_btn',
-                                                ),
-                                                channelNumber: ch,
-                                                isOn: channelStates[idx],
-                                                busy: isBusy,
-                                                isEs: s.isEs,
-                                                buttonSize:
-                                                    channelCount <= 4 ? 92 : 80,
-                                                borderRadius: 25,
-                                                iconSize:
-                                                    channelCount <= 4 ? 40 : 34,
-                                                labelColor: primaryTextColor,
-                                                secondaryLabelColor:
-                                                    secondaryTextColor,
-                                                onTap: () => _toggleChannel(
-                                                  context,
-                                                  device,
-                                                  enrichedPlatform,
-                                                  ch,
-                                                ),
-                                              ),
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                    if (commandState != null &&
-                                        commandState.phase !=
-                                            CommandExecutionPhase.idle) ...<Widget>[
-                                      const SizedBox(height: AppTokens.spaceMd),
-                                      _CommandLifecycleBadge(
-                                        state: commandState,
-                                        isEs: s.isEs,
-                                        isDarkSurface: isDarkSurface,
-                                      ),
-                                    ],
-                                    if (hasPowerTelemetry) ...<Widget>[
-                                      const SizedBox(height: AppTokens.space2xl),
-                                      InkWell(
-                                        borderRadius: BorderRadius.circular(
-                                          AppTokens.radiusMd,
-                                        ),
-                                        onTap: () => _openPowerStats(
-                                          context,
-                                          device,
-                                          enrichedPlatform,
-                                        ),
-                                        child: PowerTelemetryStrip(
-                                          telemetry: device.telemetry!,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-
-                              // Bottom Action Bar (Schedule, Timer, Loop + All ON / All OFF)
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 300),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: AppTokens.spaceXs,
-                                  vertical: AppTokens.spaceMd,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isDarkSurface
-                                      ? Colors.white.withValues(alpha: 0.04)
-                                      : const Color(0xFFF8FAFC),
-                                  borderRadius:
-                                      BorderRadius.circular(AppTokens.radiusLg),
-                                  border: Border.all(
-                                    color: isDarkSurface
-                                        ? Colors.white.withValues(alpha: 0.08)
-                                        : const Color(0xFFE2E8F0),
-                                  ),
-                                ),
+                                padding: const EdgeInsets.only(top: 4),
                                 child: Row(
                                   children: <Widget>[
-                                    _ActionDockButton(
-                                      buttonKey: const Key(
-                                        'switch_detail_schedule_btn',
-                                      ),
-                                      icon: Icons.calendar_month_rounded,
-                                      label: s.scheduleAction,
-                                      foregroundColor: dockForegroundColor,
-                                      tileBackgroundColor: pillSurfaceColor,
-                                      active: device.timers.any(
-                                        (t) =>
-                                            t.type == TimerRepeatType.repeat &&
-                                            t.enabled,
-                                      ),
-                                      onTap: () => _openTimers(
-                                        context,
-                                        device,
-                                        enrichedPlatform,
-                                        TimerRepeatType.repeat,
-                                      ),
-                                    ),
-                                    _ActionDockButton(
-                                      buttonKey: const Key(
-                                        'switch_detail_timer_btn',
-                                      ),
-                                      icon: Icons.access_time_rounded,
-                                      label: s.timerAction,
-                                      foregroundColor: dockForegroundColor,
-                                      tileBackgroundColor: pillSurfaceColor,
-                                      active: device.timers.any(
-                                        (t) =>
-                                            t.type == TimerRepeatType.once &&
-                                            t.enabled,
-                                      ),
-                                      onTap: () => _openTimers(
-                                        context,
-                                        device,
-                                        enrichedPlatform,
-                                        TimerRepeatType.once,
-                                      ),
-                                    ),
-                                    _ActionDockButton(
-                                      buttonKey: const Key(
-                                        'switch_detail_loop_btn',
-                                      ),
-                                      icon: Icons.sync_rounded,
-                                      label: s.loopTimerAction,
-                                      foregroundColor: dockForegroundColor,
-                                      tileBackgroundColor: pillSurfaceColor,
-                                      active: device.timers.any(
-                                        (t) =>
-                                            t.type ==
-                                                TimerRepeatType.duration &&
-                                            t.enabled,
-                                      ),
-                                      onTap: () => _openTimers(
-                                        context,
-                                        device,
-                                        enrichedPlatform,
-                                        TimerRepeatType.duration,
-                                      ),
-                                    ),
-                                    if (channelCount > 1) ...<Widget>[
-                                      _ActionDockButton(
-                                        buttonKey: const Key(
-                                          'switch_detail_all_on_btn',
+                                    if (device.room.isNotEmpty)
+                                      Text(
+                                        device.room,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: stageSecondaryText,
                                         ),
-                                        icon: Icons.lightbulb_rounded,
-                                        label: s.isEs
-                                            ? 'Encender todo'
-                                            : 'All ON',
-                                        foregroundColor: dockForegroundColor,
-                                        tileBackgroundColor: pillSurfaceColor,
-                                        active:
-                                            channelStates.every((on) => on),
-                                        onTap: isBusy
-                                            ? null
-                                            : () => _setAllChannels(
-                                                  context,
-                                                  device,
-                                                  enrichedPlatform,
-                                                  true,
-                                                ),
                                       ),
-                                      _ActionDockButton(
-                                        buttonKey: const Key(
-                                          'switch_detail_all_off_btn',
+                                    const Spacer(),
+                                    if (!isOnlineAny)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
                                         ),
-                                        icon: Icons.lightbulb_outline_rounded,
-                                        label: s.isEs
-                                            ? 'Apagar todo'
-                                            : 'All OFF',
-                                        foregroundColor: dockForegroundColor,
-                                        tileBackgroundColor: pillSurfaceColor,
-                                        onTap: isBusy
-                                            ? null
-                                            : () => _setAllChannels(
-                                                  context,
-                                                  device,
-                                                  enrichedPlatform,
-                                                  false,
-                                                ),
-                                      ),
-                                    ] else if (hasPowerTelemetry)
-                                      _ActionDockButton(
-                                        assetPath: AppAssets.uiid32PowerStats,
-                                        label: s.powerStatsAction,
-                                        foregroundColor: dockForegroundColor,
-                                        tileBackgroundColor: pillSurfaceColor,
-                                        onTap: () => _openPowerStats(
-                                          context,
-                                          device,
-                                          enrichedPlatform,
+                                        decoration: BoxDecoration(
+                                          color: isDarkSurface
+                                              ? Colors.white.withValues(alpha: 0.08)
+                                              : const Color(0xFFF3F4F6),
+                                          borderRadius: BorderRadius.circular(
+                                            AppTokens.radiusPill,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          s.isEs ? 'Sin conexión' : 'Offline',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: stageSecondaryText,
+                                          ),
                                         ),
                                       ),
                                   ],
                                 ),
+                              )
+                            else
+                              const SizedBox(height: 8),
+
+                            // Central Double-Layered Physical Rocker Squircle Stage
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: AppTokens.space2xl,
                               ),
-                            ],
-                          ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  if (channelCount == 1)
+                                    _TactileSquircleSwitchControl(
+                                      buttonKey: const Key(
+                                        'switch_detail_channel_1_btn',
+                                      ),
+                                      channelNumber: null,
+                                      isOn: channelStates[0],
+                                      busy: isBusy,
+                                      isEs: s.isEs,
+                                      outerSize: 174,
+                                      outerRadius: 46,
+                                      iconSize: 46,
+                                      labelColor: stagePrimaryText,
+                                      secondaryLabelColor: stageSecondaryText,
+                                      onTap: () => _toggleChannel(
+                                        context,
+                                        device,
+                                        enrichedPlatform,
+                                        1,
+                                      ),
+                                    )
+                                  else if (channelCount == 2)
+                                    Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        _TactileSquircleSwitchControl(
+                                          buttonKey: const Key(
+                                            'switch_detail_channel_1_btn',
+                                          ),
+                                          channelNumber: 1,
+                                          isOn: channelStates[0],
+                                          busy: isBusy,
+                                          isEs: s.isEs,
+                                          outerSize: 122,
+                                          outerRadius: 32,
+                                          iconSize: 34,
+                                          labelColor: stagePrimaryText,
+                                          secondaryLabelColor:
+                                              stageSecondaryText,
+                                          onTap: () => _toggleChannel(
+                                            context,
+                                            device,
+                                            enrichedPlatform,
+                                            1,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 24),
+                                        _TactileSquircleSwitchControl(
+                                          buttonKey: const Key(
+                                            'switch_detail_channel_2_btn',
+                                          ),
+                                          channelNumber: 2,
+                                          isOn: channelStates[1],
+                                          busy: isBusy,
+                                          isEs: s.isEs,
+                                          outerSize: 122,
+                                          outerRadius: 32,
+                                          iconSize: 34,
+                                          labelColor: stagePrimaryText,
+                                          secondaryLabelColor:
+                                              stageSecondaryText,
+                                          onTap: () => _toggleChannel(
+                                            context,
+                                            device,
+                                            enrichedPlatform,
+                                            2,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  else
+                                    Wrap(
+                                      alignment: WrapAlignment.center,
+                                      spacing: 22,
+                                      runSpacing: 22,
+                                      children: List<Widget>.generate(
+                                        channelCount,
+                                        (idx) {
+                                          final ch = idx + 1;
+                                          return SizedBox(
+                                            width: channelCount <= 4
+                                                ? 136
+                                                : 108,
+                                            child:
+                                                _TactileSquircleSwitchControl(
+                                              buttonKey: Key(
+                                                'switch_detail_channel_${ch}_btn',
+                                              ),
+                                              channelNumber: ch,
+                                              isOn: channelStates[idx],
+                                              busy: isBusy,
+                                              isEs: s.isEs,
+                                              outerSize:
+                                                  channelCount <= 4 ? 108 : 92,
+                                              outerRadius: 28,
+                                              iconSize:
+                                                  channelCount <= 4 ? 30 : 26,
+                                              labelColor: stagePrimaryText,
+                                              secondaryLabelColor:
+                                                  stageSecondaryText,
+                                              onTap: () => _toggleChannel(
+                                                context,
+                                                device,
+                                                enrichedPlatform,
+                                                ch,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  if (commandState != null &&
+                                      commandState.phase !=
+                                          CommandExecutionPhase.idle) ...<Widget>[
+                                    const SizedBox(height: AppTokens.spaceMd),
+                                    _CommandLifecycleBadge(
+                                      state: commandState,
+                                      isEs: s.isEs,
+                                      isDarkSurface: isDarkSurface,
+                                    ),
+                                  ],
+                                  if (hasPowerTelemetry) ...<Widget>[
+                                    const SizedBox(height: AppTokens.space2xl),
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(
+                                        AppTokens.radiusMd,
+                                      ),
+                                      onTap: () => _openPowerStats(
+                                        context,
+                                        device,
+                                        enrichedPlatform,
+                                      ),
+                                      child: PowerTelemetryStrip(
+                                        telemetry: device.telemetry!,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+
+                            // Flat Bottom Action Dock (Auto, Schedule, Timer, Loop + Multi-CH)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: AppTokens.spaceSm,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  _ActionDockButton(
+                                    buttonKey: const Key(
+                                      'switch_detail_auto_btn',
+                                    ),
+                                    customIconBuilder: (color) => CustomPaint(
+                                      size: const Size.square(26),
+                                      painter: _AutoPulseIconPainter(
+                                        color: color,
+                                      ),
+                                    ),
+                                    label: 'Auto',
+                                    iconColor: dockIconColor,
+                                    labelColor: dockLabelColor,
+                                    badgeCount: activeAutoCount,
+                                    onTap: () => _openInchingAuto(
+                                      context,
+                                      device,
+                                      enrichedPlatform,
+                                    ),
+                                  ),
+                                  _ActionDockButton(
+                                    buttonKey: const Key(
+                                      'switch_detail_schedule_btn',
+                                    ),
+                                    icon: Icons.alarm_outlined,
+                                    label: s.scheduleAction,
+                                    iconColor: dockIconColor,
+                                    labelColor: dockLabelColor,
+                                    badgeCount: activeRepeatCount,
+                                    onTap: () => _openTimers(
+                                      context,
+                                      device,
+                                      enrichedPlatform,
+                                      TimerRepeatType.repeat,
+                                    ),
+                                  ),
+                                  _ActionDockButton(
+                                    buttonKey: const Key(
+                                      'switch_detail_timer_btn',
+                                    ),
+                                    icon: Icons.timer_outlined,
+                                    label: s.timerAction,
+                                    iconColor: dockIconColor,
+                                    labelColor: dockLabelColor,
+                                    badgeCount: activeOnceCount,
+                                    onTap: () => _openTimers(
+                                      context,
+                                      device,
+                                      enrichedPlatform,
+                                      TimerRepeatType.once,
+                                    ),
+                                  ),
+                                  _ActionDockButton(
+                                    buttonKey: const Key(
+                                      'switch_detail_loop_btn',
+                                    ),
+                                    icon: Icons.repeat_rounded,
+                                    label: s.loopTimerAction,
+                                    iconColor: dockIconColor,
+                                    labelColor: dockLabelColor,
+                                    badgeCount: activeLoopCount,
+                                    onTap: () => _openTimers(
+                                      context,
+                                      device,
+                                      enrichedPlatform,
+                                      TimerRepeatType.duration,
+                                    ),
+                                  ),
+                                  if (channelCount > 1) ...<Widget>[
+                                    _ActionDockButton(
+                                      buttonKey: const Key(
+                                        'switch_detail_all_on_btn',
+                                      ),
+                                      icon: Icons.power_rounded,
+                                      label: s.isEs
+                                          ? 'Encender todo'
+                                          : 'All ON',
+                                      iconColor: dockIconColor,
+                                      labelColor: dockLabelColor,
+                                      onTap: isBusy
+                                          ? null
+                                          : () => _setAllChannels(
+                                                context,
+                                                device,
+                                                enrichedPlatform,
+                                                true,
+                                              ),
+                                    ),
+                                    _ActionDockButton(
+                                      buttonKey: const Key(
+                                        'switch_detail_all_off_btn',
+                                      ),
+                                      icon: Icons.power_off_outlined,
+                                      label: s.isEs
+                                          ? 'Apagar todo'
+                                          : 'All OFF',
+                                      iconColor: dockIconColor,
+                                      labelColor: dockLabelColor,
+                                      onTap: isBusy
+                                          ? null
+                                          : () => _setAllChannels(
+                                                context,
+                                                device,
+                                                enrichedPlatform,
+                                                false,
+                                              ),
+                                    ),
+                                  ] else if (hasPowerTelemetry)
+                                    _ActionDockButton(
+                                      assetPath: AppAssets.uiid32PowerStats,
+                                      label: s.powerStatsAction,
+                                      iconColor: dockIconColor,
+                                      labelColor: dockLabelColor,
+                                      onTap: () => _openPowerStats(
+                                        context,
+                                        device,
+                                        enrichedPlatform,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                      );
-                    },
-                  ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -839,8 +978,8 @@ class _TactileSquircleSwitchControl extends StatelessWidget {
     required this.isOn,
     required this.busy,
     required this.isEs,
-    required this.buttonSize,
-    required this.borderRadius,
+    required this.outerSize,
+    required this.outerRadius,
     required this.iconSize,
     required this.labelColor,
     required this.secondaryLabelColor,
@@ -852,8 +991,8 @@ class _TactileSquircleSwitchControl extends StatelessWidget {
   final bool isOn;
   final bool busy;
   final bool isEs;
-  final double buttonSize;
-  final double borderRadius;
+  final double outerSize;
+  final double outerRadius;
   final double iconSize;
   final Color labelColor;
   final Color secondaryLabelColor;
@@ -868,6 +1007,9 @@ class _TactileSquircleSwitchControl extends StatelessWidget {
         ? (isEs ? 'Canal $channelNumber' : 'Channel $channelNumber')
         : null;
 
+    final innerSize = outerSize * 0.805;
+    final innerRadius = outerRadius * 0.785;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -881,64 +1023,92 @@ class _TactileSquircleSwitchControl extends StatelessWidget {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 280),
               curve: Curves.easeOutCubic,
-              width: buttonSize,
-              height: buttonSize,
+              width: outerSize,
+              height: outerSize,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: isOn
-                    ? SwitchDetailScreen._squircleOnFill
-                    : SwitchDetailScreen._squircleOffFill,
-                borderRadius: BorderRadius.circular(borderRadius),
+                    ? SwitchDetailScreen._bezelOnColor
+                    : SwitchDetailScreen._bezelOffColor,
+                borderRadius: BorderRadius.circular(outerRadius),
                 boxShadow: <BoxShadow>[
                   if (isOn)
                     BoxShadow(
-                      color: const Color(0xFF498FFF).withValues(alpha: 0.28),
-                      blurRadius: 24,
-                      offset: const Offset(0, 6),
+                      color: SwitchDetailScreen._bezelOnColor
+                          .withValues(alpha: 0.30),
+                      blurRadius: 28,
+                      offset: const Offset(0, 8),
                     )
                   else
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
+                      color: Colors.black.withValues(alpha: 0.24),
+                      blurRadius: 20,
+                      offset: const Offset(0, 6),
                     ),
                 ],
               ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: <Widget>[
-                  TweenAnimationBuilder<Color?>(
-                    tween: ColorTween(
-                      end: isOn
-                          ? SwitchDetailScreen._inkPrimary
-                          : SwitchDetailScreen._iconOffColor,
-                    ),
-                    duration: const Duration(milliseconds: 260),
-                    builder: (context, iconColor, _) {
-                      return CustomPaint(
-                        size: Size.square(iconSize),
-                        painter: _PowerSymbolPainter(
-                          color: iconColor ?? SwitchDetailScreen._iconOffColor,
-                        ),
-                      );
-                    },
-                  ),
-                  if (busy)
-                    SizedBox(
-                      width: buttonSize - 18,
-                      height: buttonSize - 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.4,
-                        color: isOn
-                            ? SwitchDetailScreen._inkPrimary
-                            : Colors.white70,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                width: innerSize,
+                height: innerSize,
+                decoration: BoxDecoration(
+                  color: isOn
+                      ? SwitchDetailScreen._keycapOnColor
+                      : SwitchDetailScreen._keycapOffColor,
+                  borderRadius: BorderRadius.circular(innerRadius),
+                  boxShadow: <BoxShadow>[
+                    if (isOn)
+                      BoxShadow(
+                        color: const Color(0xFF2B7DE9).withValues(alpha: 0.22),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      )
+                    else
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.22),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
                       ),
+                  ],
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    TweenAnimationBuilder<Color?>(
+                      tween: ColorTween(
+                        end: isOn
+                            ? SwitchDetailScreen._glyphOnColor
+                            : SwitchDetailScreen._glyphOffColor,
+                      ),
+                      duration: const Duration(milliseconds: 240),
+                      builder: (context, iconColor, _) {
+                        return CustomPaint(
+                          size: Size.square(iconSize),
+                          painter: _PowerSymbolPainter(
+                            color: iconColor ?? SwitchDetailScreen._glyphOffColor,
+                          ),
+                        );
+                      },
                     ),
-                ],
+                    if (busy)
+                      SizedBox(
+                        width: innerSize - 22,
+                        height: innerSize - 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: isOn
+                              ? SwitchDetailScreen._glyphOnColor
+                              : const Color(0xFF7B818A),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         if (channelTitle != null) ...<Widget>[
           Text(
             channelTitle,
@@ -954,11 +1124,11 @@ class _TactileSquircleSwitchControl extends StatelessWidget {
           const SizedBox(height: 2),
         ],
         AnimatedDefaultTextStyle(
-          duration: const Duration(milliseconds: 260),
+          duration: const Duration(milliseconds: 240),
           style: TextStyle(
-            fontSize: channelNumber == null ? 18.5 : 15.5,
-            fontWeight: FontWeight.w700,
-            color: labelColor,
+            fontSize: channelNumber == null ? 13.5 : 13.0,
+            fontWeight: FontWeight.w500,
+            color: secondaryLabelColor,
           ),
           child: Text(
             stateText,
@@ -970,8 +1140,6 @@ class _TactileSquircleSwitchControl extends StatelessWidget {
   }
 }
 
-/// Crisp vector power symbol matching the `0 0 16 16` geometry
-/// (`M7.5 1v7h1V1z` + `M3.05 3.05a7 7 0 1 0 9.9 0l-.7.7a6 6 0 1 1-8.5 0z`).
 class _PowerSymbolPainter extends CustomPainter {
   const _PowerSymbolPainter({required this.color});
 
@@ -983,32 +1151,85 @@ class _PowerSymbolPainter extends CustomPainter {
     final strokePaint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.15 * unit
-      ..strokeCap = StrokeCap.butt
+      ..strokeWidth = 1.0 * unit
+      ..strokeCap = StrokeCap.round
       ..isAntiAlias = true;
 
-    final center = Offset(8.0 * unit, 8.0 * unit);
-    final arcRadius = 6.5 * unit;
+    final center = Offset(8.0 * unit, 8.3 * unit);
+    final arcRadius = 6.1 * unit;
 
-    // Open ring from top-right (-45 deg) sweeping +270 deg clockwise to top-left (-135 deg)
     canvas.drawArc(
       Rect.fromCircle(center: center, radius: arcRadius),
-      -math.pi / 4,
-      (3 * math.pi) / 2,
+      -math.pi / 3.6,
+      (3.1 * math.pi) / 2,
       false,
       strokePaint,
     );
 
-    // Top vertical stem (x = 8.0, y = 1.0 .. 8.0)
     canvas.drawLine(
-      Offset(8.0 * unit, 1.0 * unit),
-      Offset(8.0 * unit, 8.0 * unit),
+      Offset(8.0 * unit, 1.3 * unit),
+      Offset(8.0 * unit, 7.6 * unit),
       strokePaint,
     );
   }
 
   @override
   bool shouldRepaint(covariant _PowerSymbolPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+/// Thin circular `(A)` icon painter for the `Auto` (pulse/inching) dock item.
+class _AutoPulseIconPainter extends CustomPainter {
+  const _AutoPulseIconPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final unit = size.width / 24.0;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.55 * unit
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+
+    final center = Offset(12 * unit, 12 * unit);
+    final r = 9.0 * unit;
+
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: r),
+      -math.pi * 0.82,
+      math.pi * 1.48,
+      false,
+      stroke,
+    );
+
+    // Subtle arrow head on the right side of the circular loop
+    canvas.drawLine(
+      Offset(20.6 * unit, 8.8 * unit),
+      Offset(21.4 * unit, 11.8 * unit),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(18.5 * unit, 11.1 * unit),
+      Offset(21.4 * unit, 11.8 * unit),
+      stroke,
+    );
+
+    // Crisp capital "A" inside
+    final aPath = Path()
+      ..moveTo(9.1 * unit, 16.0 * unit)
+      ..lineTo(12.0 * unit, 8.2 * unit)
+      ..lineTo(14.9 * unit, 16.0 * unit)
+      ..moveTo(10.1 * unit, 13.5 * unit)
+      ..lineTo(13.9 * unit, 13.5 * unit);
+    canvas.drawPath(aPath, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _AutoPulseIconPainter oldDelegate) =>
       oldDelegate.color != color;
 }
 
@@ -1081,83 +1302,96 @@ class _CommandLifecycleBadge extends StatelessWidget {
 class _ActionDockButton extends StatelessWidget {
   const _ActionDockButton({
     required this.label,
-    required this.foregroundColor,
-    required this.tileBackgroundColor,
+    required this.iconColor,
+    required this.labelColor,
     this.buttonKey,
     this.onTap,
     this.icon,
     this.assetPath,
-    this.active = false,
+    this.customIconBuilder,
+    this.badgeCount = 0,
   });
 
   final Key? buttonKey;
   final String label;
-  final Color foregroundColor;
-  final Color tileBackgroundColor;
+  final Color iconColor;
+  final Color labelColor;
   final VoidCallback? onTap;
   final IconData? icon;
   final String? assetPath;
-  final bool active;
+  final Widget Function(Color color)? customIconBuilder;
+  final int badgeCount;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final effectiveFg = active ? p.brandPrimary : foregroundColor;
-
     return Expanded(
       child: InkWell(
         key: buttonKey,
         borderRadius: BorderRadius.circular(AppTokens.radiusMd),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Stack(
                 clipBehavior: Clip.none,
+                alignment: Alignment.center,
                 children: <Widget>[
-                  Container(
-                    width: 42,
-                    height: 42,
-                    padding: const EdgeInsets.all(9),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(AppTokens.radiusMd),
-                      color: active ? p.brandTintFill : tileBackgroundColor,
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: Center(
+                      child: customIconBuilder != null
+                          ? customIconBuilder!(iconColor)
+                          : assetPath != null
+                              ? Image.asset(
+                                  assetPath!,
+                                  width: 24,
+                                  height: 24,
+                                  fit: BoxFit.contain,
+                                )
+                              : Icon(icon, size: 26, color: iconColor),
                     ),
-                    child: assetPath != null
-                        ? Image.asset(assetPath!, fit: BoxFit.contain)
-                        : Icon(icon, size: 22, color: effectiveFg),
                   ),
-                  if (active)
+                  if (badgeCount > 0)
                     Positioned(
-                      right: -2,
-                      top: -2,
+                      right: -6,
+                      top: -4,
                       child: Container(
-                        width: 9,
-                        height: 9,
-                        decoration: BoxDecoration(
+                        constraints: const BoxConstraints(
+                          minWidth: 17,
+                          minHeight: 17,
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        alignment: Alignment.center,
+                        decoration: const BoxDecoration(
+                          color: SwitchDetailScreen._badgeRed,
                           shape: BoxShape.circle,
-                          color: p.statusOnline,
-                          border: Border.all(
-                            color: p.cardSurface,
-                            width: 1.5,
+                        ),
+                        child: Text(
+                          badgeCount > 9 ? '9+' : '$badgeCount',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                            height: 1.0,
                           ),
                         ),
                       ),
                     ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                  color: effectiveFg,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w400,
+                  color: labelColor,
                 ),
               ),
             ],

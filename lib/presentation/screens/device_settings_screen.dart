@@ -15,6 +15,7 @@ import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
+import '../widgets/display_as_catalog.dart';
 import 'firmware_ota_screen.dart';
 import 'unified_onboarding_screen.dart';
 
@@ -227,6 +228,124 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
+  Future<void> _showAssignLocationDialog(
+    BuildContext context,
+    SwitchDevice device,
+    PlatformDevice? platformDev,
+  ) async {
+    final p = context.palette;
+    final s = UiPreferencesScope.of(context).strings;
+    final customCtrl = TextEditingController(text: device.room);
+    var selectedRoom = device.room;
+    final rooms = _availableRooms();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: p.cardSurface,
+          title: Text(s.isEs ? 'Asignar ubicación' : 'Assign Location'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: rooms.map((r) {
+                    return ChoiceChip(
+                      label: Text(r),
+                      selected: selectedRoom == r,
+                      onSelected: (_) {
+                        setDialogState(() {
+                          selectedRoom = r;
+                          customCtrl.text = r;
+                        });
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: AppTokens.spaceMd),
+                TextField(
+                  key: const Key('device_settings_location_input'),
+                  controller: customCtrl,
+                  onChanged: (v) =>
+                      setDialogState(() => selectedRoom = v.trim()),
+                  decoration: InputDecoration(
+                    labelText: s.isEs
+                        ? 'Ubicación personalizada (ej. Sala, Cocina)'
+                        : 'Custom location (e.g. Living Room)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              key: const Key('device_settings_save_location_btn'),
+              onPressed: () async {
+                final cleanRoom = customCtrl.text.trim();
+                Navigator.of(ctx).pop();
+                if (platformDev != null &&
+                    widget.platformFleetController != null) {
+                  await widget.platformFleetController!
+                      .updateDevicePreferences(
+                    platformDev,
+                    room: cleanRoom,
+                  );
+                } else if (widget.fleetController != null) {
+                  await widget.fleetController!.renameAndAssignRoom(
+                    device,
+                    name: device.name,
+                    room: cleanRoom,
+                  );
+                }
+              },
+              child: Text(s.isEs ? 'Guardar' : 'Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _updatePreferenceFlags(
+    SwitchDevice device,
+    PlatformDevice? platformDev, {
+    String? displayAs,
+    bool? lanControlEnabled,
+    bool? pushNoticeEnabled,
+    bool? offlineAlertEnabled,
+  }) async {
+    if (platformDev != null && widget.platformFleetController != null) {
+      final res = await widget.platformFleetController!.updateDevicePreferences(
+        platformDev,
+        displayAs: displayAs,
+        lanControlEnabled: lanControlEnabled,
+        pushNoticeEnabled: pushNoticeEnabled,
+        offlineAlertEnabled: offlineAlertEnabled,
+      );
+      if (!mounted) return;
+      if (res case Err(:final failure)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(failure.toString())),
+        );
+      }
+      return;
+    }
+    widget.fleetController?.upsertProvisionedSwitch(
+      device.copyWith(
+        displayAs: displayAs,
+        lanControlEnabled: lanControlEnabled,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -281,271 +400,305 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
         final nextVersionLabel =
             fwAvailability?.availableVersion ?? otaProgress?.version;
 
-        final isOnlineCloud = platformDev?.isOnline ?? false;
-        final isOnlineAny = isOnlineCloud || device.onlineLan;
-        final connectionSummary = device.onlineLan && isOnlineCloud
-            ? (s.isEs
-                ? 'Conectado en nube y red local directa'
-                : 'Connected via cloud & local network')
-            : device.onlineLan
-                ? (s.isEs
-                    ? 'Disponible en red local • Respuesta inmediata'
-                    : 'Available on local network • Instant response')
-                : isOnlineCloud
-                    ? (s.isEs
-                        ? 'Conectado en línea mediante servidor'
-                        : 'Connected online via server')
-                    : (s.isEs ? 'Sin conexión actual' : 'Currently offline');
+        final rawCurrentVer = (fwAvailability?.currentVersion.isNotEmpty == true
+                ? fwAvailability!.currentVersion
+                : (platformDev?.firmwareVersion.isNotEmpty == true
+                    ? platformDev!.firmwareVersion
+                    : device.firmwareVersion))
+            .replaceFirst(RegExp(r'^v', caseSensitive: false), '')
+            .trim();
+        final versionLabel = rawCurrentVer.isNotEmpty ? rawCurrentVer : '1.0.0';
+
+        final displayAsOpt = resolveDisplayAsOption(
+          platformDev?.displayAs.isNotEmpty == true
+              ? platformDev!.displayAs
+              : device.displayAs,
+        );
+        final lanEnabled =
+            platformDev?.lanControlEnabled ?? device.lanControlEnabled;
+        final pushNoticeEnabled = platformDev?.pushNoticeEnabled ?? true;
+        final offlineAlertEnabled = platformDev?.offlineAlertEnabled ?? true;
+        final wifiLabel = (platformDev?.effectiveWifiSsid.isNotEmpty == true
+                ? platformDev!.effectiveWifiSsid
+                : (device.ssid ?? ''))
+            .trim();
+
+        final groupedCanvasBg =
+            p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+        final headerBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+        final dividerColor =
+            p.isDark ? p.dividerLine : const Color(0xFFEEEEEE);
 
         return Scaffold(
-          backgroundColor: p.pageBg,
-          appBar: AppBar(title: Text(s.deviceSettingsTitle)),
+          backgroundColor: groupedCanvasBg,
+          appBar: AppBar(
+            backgroundColor: headerBg,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            centerTitle: true,
+            title: Text(
+              s.deviceSettingsTitle,
+              style: TextStyle(
+                fontSize: 17.5,
+                fontWeight: FontWeight.w600,
+                color: p.textPrimary,
+              ),
+            ),
+          ),
           body: SafeArea(
             top: false,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(
-                AppTokens.spaceLg,
-                AppTokens.spaceLg,
-                AppTokens.spaceLg,
-                AppTokens.space2xl,
-              ),
-              children: <Widget>[
-              _SectionHeader(
-                label: s.isEs ? 'IDENTIDAD Y CONEXIÓN' : 'IDENTITY & CONNECTION',
-              ),
-              const SizedBox(height: AppTokens.spaceSm),
-              _SettingsGroupCard(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: AppTokens.space2xl),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  ListTile(
-                    key: const Key('device_detail_edit_btn'),
-                    leading: _SettingsIconBadge(
-                      child: Image.asset(
-                        AppAssets.icRename,
-                        width: 20,
-                        height: 20,
-                      ),
+                // =========================================================
+                // 1. Basic info / Información básica
+                // =========================================================
+                _CleanSectionBand(
+                  label: s.isEs ? 'Información básica' : 'Basic info',
+                ),
+                _CleanGroupedBlock(
+                  dividerColor: dividerColor,
+                  children: <Widget>[
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_detail_edit_btn'),
+                      title: s.isEs ? 'Nombre' : 'Name',
+                      trailingText: device.name,
+                      onTap: () =>
+                          _showRenameDialog(context, device, platformDev),
                     ),
-                    title: Text(
-                      s.isEs ? 'Nombre y espacio' : 'Name & Room',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      '${device.name}${device.room.isNotEmpty ? " • ${device.room}" : ""}',
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () =>
-                        _showRenameDialog(context, device, platformDev),
-                  ),
-                  Divider(color: p.dividerLine, height: 1),
-                  ListTile(
-                    leading: _SettingsIconBadge(
-                      child: Image.asset(
-                        AppAssets.deviceSettingLan,
-                        width: 22,
-                        height: 22,
-                      ),
-                    ),
-                    title: Text(
-                      s.isEs ? 'Estado de conectividad' : 'Connection Status',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(connectionSummary),
-                    trailing: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isOnlineAny
-                            ? p.statusOnline.withValues(alpha: 0.14)
-                            : p.elevatedInput,
-                        borderRadius:
-                            BorderRadius.circular(AppTokens.radiusPill),
-                      ),
-                      child: Text(
-                        isOnlineAny
-                            ? (s.isEs ? 'EN LÍNEA' : 'ONLINE')
-                            : (s.isEs ? 'DESCONECTADO' : 'OFFLINE'),
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color:
-                              isOnlineAny ? p.statusOnline : p.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppTokens.spaceLg),
-
-              _SectionHeader(
-                label: s.isEs
-                    ? 'COMPORTAMIENTO DEL INTERRUPTOR'
-                    : 'SWITCH BEHAVIOR',
-              ),
-              const SizedBox(height: AppTokens.spaceSm),
-              _SettingsGroupCard(
-                children: <Widget>[
-                  SwitchListTile.adaptive(
-                    secondary: _SettingsIconBadge(
-                      child: Icon(
-                        Icons.lightbulb_outline_rounded,
-                        size: 20,
-                        color: p.brandPrimary,
-                      ),
-                    ),
-                    title: Text(
-                      s.networkIndicatorTitle,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      s.isEs
-                          ? 'Mantiene encendido el LED indicador de red'
-                          : 'Keeps the network status LED illuminated',
-                    ),
-                    value: device.sledOnline,
-                    onChanged: (val) async {
-                      if (platformDev != null &&
-                          widget.platformFleetController != null) {
-                        await widget.platformFleetController!
-                            .setSwitchStatusLed(
-                          platformDev,
-                          enabled: val,
-                        );
-                      } else {
-                        await widget.fleetController?.setStatusLed(
-                          device,
-                          enabled: val,
-                        );
-                      }
-                    },
-                  ),
-                  Divider(color: p.dividerLine, height: 1),
-                  ListTile(
-                    leading: _SettingsIconBadge(
-                      child: Image.asset(
-                        device.startupMode == StartupMode.on
-                            ? AppAssets.startupSwitchOn
-                            : AppAssets.startupSwitchOff,
-                        width: 22,
-                        height: 22,
-                      ),
-                    ),
-                    title: Text(
-                      s.powerOnStateTitle,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      s.isEs
-                          ? 'Al restablecerse la energía eléctrica'
-                          : 'Behavior when AC power is restored',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        _ValuePill(
-                          label: formatStartupModeLabel(
-                            device.startupMode,
-                            isEs: s.isEs,
+                    if (showSoftwareUpdate)
+                      _CleanSettingsRow(
+                        rowKey:
+                            const Key('device_settings_software_update_tile'),
+                        title: s.isEs
+                            ? 'Versión actual: $versionLabel'
+                            : 'Current Version: $versionLabel',
+                        trailingText: nextVersionLabel != null &&
+                                nextVersionLabel.isNotEmpty
+                            ? (s.isEs
+                                ? 'Nueva versión: $nextVersionLabel'
+                                : 'New version: $nextVersionLabel')
+                            : (s.isEs
+                                ? 'Actualización disponible'
+                                : 'Update available'),
+                        highlightDot: true,
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => FirmwareOtaScreen(
+                              deviceId: device.deviceId,
+                              platformDeviceId: platformDev.id,
+                              fleetController: widget.fleetController,
+                              platformFleetController:
+                                  widget.platformFleetController,
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        const Icon(Icons.chevron_right_rounded),
-                      ],
-                    ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PowerOnStateScreen(
-                          deviceId: device.deviceId,
-                          fleetController: widget.fleetController,
-                          platformFleetController:
-                              widget.platformFleetController,
-                          platformDeviceId: platformDev?.id,
+                      )
+                    else
+                      _CleanSettingsRow(
+                        rowKey:
+                            const Key('device_settings_current_version_tile'),
+                        title: s.isEs
+                            ? 'Versión actual: $versionLabel'
+                            : 'Current Version: $versionLabel',
+                        trailingText:
+                            s.isEs ? 'Última versión' : 'Latest Version',
+                        onTap: () async {
+                          if (platformDev != null &&
+                              widget.platformFleetController != null) {
+                            await widget.platformFleetController!
+                                .checkDeviceFirmwareAvailability(platformDev);
+                            if (!context.mounted) return;
+                            final refreshed = widget.platformFleetController!
+                                .firmwareAvailabilityFor(platformDev.id);
+                            if (refreshed?.updateAvailable == true) {
+                              return;
+                            }
+                          }
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                s.isEs
+                                    ? 'El dispositivo ya cuenta con la última versión ($versionLabel).'
+                                    : 'The device is already on the latest version ($versionLabel).',
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_settings_display_as_tile'),
+                      title: s.isEs ? 'Mostrar como' : 'Display As',
+                      trailingText: displayAsOpt.label(isEs: s.isEs),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => DisplayAsScreen(
+                            initialDisplayAs: displayAsOpt.key,
+                            onSave: (pickedKey) => _updatePreferenceFlags(
+                              device,
+                              platformDev,
+                              displayAs: pickedKey,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Divider(color: p.dividerLine, height: 1),
-                  ListTile(
-                    leading: _SettingsIconBadge(
-                      child: Icon(
-                        Icons.bolt_rounded,
-                        size: 20,
-                        color: p.brandPrimary,
-                      ),
-                    ),
-                    title: Text(
-                      s.inchingTitle,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      s.isEs
-                          ? 'Apagado automático tras cada encendido'
-                          : 'Automatic turn-off pulse timer',
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        _ValuePill(
-                          label: device.pulse.enabled
-                              ? '${(device.pulse.widthMs / 1000).toStringAsFixed(1)} s'
-                              : (s.isEs ? 'Inactivo' : 'Off'),
-                          highlighted: device.pulse.enabled,
-                        ),
-                        const SizedBox(width: 4),
-                        const Icon(Icons.chevron_right_rounded),
-                      ],
-                    ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => InchingSettingsScreen(
-                          deviceId: device.deviceId,
-                          fleetController: widget.fleetController,
-                          platformFleetController:
-                              widget.platformFleetController,
-                          platformDeviceId: platformDev?.id,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppTokens.spaceLg),
+                  ],
+                ),
 
-              _SectionHeader(
-                label: s.isEs ? 'RED Y MANTENIMIENTO' : 'NETWORK & MAINTENANCE',
-              ),
-              const SizedBox(height: AppTokens.spaceSm),
-              _SettingsGroupCard(
-                children: <Widget>[
-                  ListTile(
-                    key: const Key('device_settings_change_wifi_tile'),
-                    leading: _SettingsIconBadge(
-                      child: Image.asset(
-                        AppAssets.wifiInputIcon,
-                        width: 19,
-                        height: 19,
+                // =========================================================
+                // 2. Shortcuts / Accesos rápidos
+                // =========================================================
+                _CleanSectionBand(
+                  label: s.isEs ? 'Accesos rápidos' : 'Shortcuts',
+                ),
+                _CleanGroupedBlock(
+                  dividerColor: dividerColor,
+                  children: <Widget>[
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_settings_assign_location_tile'),
+                      title:
+                          s.isEs ? 'Asignar ubicación' : 'Assign Location',
+                      trailingText: device.room.isNotEmpty
+                          ? device.room
+                          : (s.isEs ? 'Sin asignar' : 'Unassigned'),
+                      onTap: () => _showAssignLocationDialog(
+                        context,
+                        device,
+                        platformDev,
                       ),
                     ),
-                    title: Text(
-                      s.wifiUpdateTitle,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    _CleanSettingsToggleRow(
+                      switchKey:
+                          const Key('device_settings_lan_control_switch'),
+                      title: s.isEs ? 'Control LAN' : 'LAN control',
+                      value: lanEnabled,
+                      onChanged: (val) => _updatePreferenceFlags(
+                        device,
+                        platformDev,
+                        lanControlEnabled: val,
+                      ),
                     ),
-                    subtitle: Text(
-                      (platformDev?.effectiveWifiSsid ?? device.ssid)
-                                  ?.isNotEmpty ==
-                              true
-                          ? (platformDev?.effectiveWifiSsid ?? device.ssid)!
-                          : (s.isEs
-                              ? 'Cambiar red Wi-Fi 2.4 GHz por MQTT 5'
-                              : 'Change 2.4 GHz Wi-Fi network over MQTT 5'),
+                  ],
+                ),
+
+                // =========================================================
+                // 3. Device Options / Opciones del dispositivo
+                // =========================================================
+                _CleanSectionBand(
+                  label: s.isEs ? 'Opciones del dispositivo' : 'Device options',
+                ),
+                _CleanGroupedBlock(
+                  dividerColor: dividerColor,
+                  children: <Widget>[
+                    _CleanSettingsToggleRow(
+                      switchKey:
+                          const Key('device_settings_push_notice_switch'),
+                      title: s.isEs
+                          ? 'Notificaciones de actividad'
+                          : 'Push Notice',
+                      value: pushNoticeEnabled,
+                      onChanged: (val) => _updatePreferenceFlags(
+                        device,
+                        platformDev,
+                        pushNoticeEnabled: val,
+                      ),
                     ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      Navigator.of(context).push(
+                    _CleanSettingsToggleRow(
+                      switchKey:
+                          const Key('device_settings_offline_alert_switch'),
+                      title:
+                          s.isEs ? 'Alerta de desconexión' : 'Offline Alert',
+                      value: offlineAlertEnabled,
+                      onChanged: (val) => _updatePreferenceFlags(
+                        device,
+                        platformDev,
+                        offlineAlertEnabled: val,
+                      ),
+                    ),
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_settings_logs_tile'),
+                      title: s.isEs ? 'Registros' : 'Logs',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => DeviceLogsScreen(
+                            deviceName: device.name,
+                            platformDevice: platformDev,
+                            platformFleetController:
+                                widget.platformFleetController,
+                          ),
+                        ),
+                      ),
+                    ),
+                    _CleanSettingsToggleRow(
+                      switchKey:
+                          const Key('device_settings_network_led_switch'),
+                      title: s.networkIndicatorTitle,
+                      value: device.sledOnline,
+                      onChanged: (val) async {
+                        if (platformDev != null &&
+                            widget.platformFleetController != null) {
+                          await widget.platformFleetController!
+                              .setSwitchStatusLed(
+                            platformDev,
+                            enabled: val,
+                          );
+                        } else {
+                          await widget.fleetController?.setStatusLed(
+                            device,
+                            enabled: val,
+                          );
+                        }
+                      },
+                    ),
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_settings_power_on_tile'),
+                      title: s.powerOnStateTitle,
+                      trailingText: formatStartupModeLabel(
+                        device.startupMode,
+                        isEs: s.isEs,
+                      ),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => PowerOnStateScreen(
+                            deviceId: device.deviceId,
+                            fleetController: widget.fleetController,
+                            platformFleetController:
+                                widget.platformFleetController,
+                            platformDeviceId: platformDev?.id,
+                          ),
+                        ),
+                      ),
+                    ),
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_settings_inching_tile'),
+                      title: s.inchingTitle,
+                      trailingText: device.pulse.enabled
+                          ? '${(device.pulse.widthMs / 1000).toStringAsFixed(1)} s'
+                          : (s.isEs ? 'Inactivo' : 'Off'),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => InchingSettingsScreen(
+                            deviceId: device.deviceId,
+                            fleetController: widget.fleetController,
+                            platformFleetController:
+                                widget.platformFleetController,
+                            platformDeviceId: platformDev?.id,
+                          ),
+                        ),
+                      ),
+                    ),
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_settings_change_wifi_tile'),
+                      title: s.wifiUpdateTitle,
+                      trailingText: wifiLabel.isNotEmpty
+                          ? wifiLabel
+                          : (s.isEs ? 'Configurar' : 'Configure'),
+                      onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => DeviceWifiUpdateScreen(
                             deviceId: device.deviceId,
@@ -556,187 +709,599 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
                                 widget.platformFleetController,
                           ),
                         ),
-                      );
-                    },
-                  ),
-                  if (showSoftwareUpdate) ...<Widget>[
-                    Divider(color: p.dividerLine, height: 1),
-                    ListTile(
-                      key: const Key('device_settings_software_update_tile'),
-                      leading: _SettingsIconBadge(
-                        selected: true,
-                        child: Image.asset(
-                          AppAssets.otaUpgradable,
-                          width: 20,
-                          height: 20,
-                        ),
-                      ),
-                      title: Text(
-                        s.localOtaTitle,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text(
-                        nextVersionLabel != null && nextVersionLabel.isNotEmpty
-                            ? (s.isEs
-                                ? 'Nueva versión: $nextVersionLabel'
-                                : 'New version: $nextVersionLabel')
-                            : (s.isEs
-                                ? 'Actualización disponible'
-                                : 'Update available'),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          _ValuePill(
-                            label: s.isEs ? 'Disponible' : 'Available',
-                            highlighted: true,
-                          ),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.chevron_right_rounded),
-                        ],
-                      ),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => FirmwareOtaScreen(
-                            deviceId: device.deviceId,
-                            platformDeviceId: platformDev.id,
-                            fleetController: widget.fleetController,
-                            platformFleetController:
-                                widget.platformFleetController,
-                          ),
-                        ),
                       ),
                     ),
                   ],
-                  Divider(color: p.dividerLine, height: 1),
-                  Padding(
-                    padding: const EdgeInsets.all(AppTokens.spaceLg),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: <Widget>[
-                            Text(
-                              s.isEs ? 'Identificador' : 'Device ID',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: p.textSecondary,
-                              ),
-                            ),
-                            Text(
-                              device.deviceId,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                fontFamily: AppTokens.fontNumbers,
-                                color: p.textPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: <Widget>[
-                            Text(
-                              s.isEs ? 'Modelo' : 'Model',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: p.textSecondary,
-                              ),
-                            ),
-                            Text(
-                              device.model,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: p.textPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (device.firmwareVersion.isNotEmpty) ...<Widget>[
-                          const SizedBox(height: 6),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: <Widget>[
-                              Text(
-                                s.isEs ? 'Software' : 'Firmware',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: p.textSecondary,
-                                ),
-                              ),
-                              Text(
-                                device.firmwareVersion.startsWith('v')
-                                    ? device.firmwareVersion
-                                    : 'v${device.firmwareVersion}',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  fontFamily: AppTokens.fontNumbers,
-                                  color: p.textPrimary,
-                                ),
-                              ),
-                            ],
+                ),
+
+                const SizedBox(height: 22),
+
+                // =========================================================
+                // 4. Clean Unlink / Delete Action Card
+                // =========================================================
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppTokens.spaceLg,
+                  ),
+                  child: Material(
+                    color: p.cardSurface,
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      key: const Key('device_detail_unbind_btn'),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => _confirmRemove(context, device, platformDev),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        alignment: Alignment.center,
+                        child: Text(
+                          s.isEs ? 'Desvincular equipo' : 'Unlink Device',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                            color: p.statusDanger,
                           ),
-                        ],
-                        if (device.rssiDbm != null) ...<Widget>[
-                          const SizedBox(height: 6),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: <Widget>[
-                              Text(
-                                s.isEs ? 'Señal Wi-Fi' : 'Wi-Fi Signal',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: p.textSecondary,
-                                ),
-                              ),
-                              Text(
-                                '${device.rssiDbm} dBm',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  fontFamily: AppTokens.fontNumbers,
-                                  color: p.textPrimary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ],
+                        ),
+                      ),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: AppTokens.spaceXl),
-
-              OutlinedButton.icon(
-                key: const Key('device_detail_unbind_btn'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: p.statusDanger,
-                  side: BorderSide(color: p.statusDanger.withValues(alpha: 0.7)),
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppTokens.radiusMd),
-                  ),
                 ),
-                onPressed: () =>
-                    _confirmRemove(context, device, platformDev),
-                icon: const Icon(Icons.link_off_rounded, size: 20),
-                label: Text(
-                  s.isEs ? 'Desvincular equipo' : 'Unlink Device',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
+              ],
               ),
-              const SizedBox(height: AppTokens.spaceLg),
-            ],
             ),
           ),
         );
       },
+    );
+  }
+}
+
+/// Dedicated `Display As` (`Mostrar como`) selection screen with 12 rounded
+/// white appliance cards, pastel icon badges, and top-right `Guardar` / `Save`.
+class DisplayAsScreen extends StatefulWidget {
+  const DisplayAsScreen({
+    super.key,
+    required this.initialDisplayAs,
+    required this.onSave,
+  });
+
+  final String initialDisplayAs;
+  final Future<void> Function(String selectedKey) onSave;
+
+  @override
+  State<DisplayAsScreen> createState() => _DisplayAsScreenState();
+}
+
+class _DisplayAsScreenState extends State<DisplayAsScreen> {
+  late String _selectedKey;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedKey = normalizeDisplayAsKey(widget.initialDisplayAs);
+  }
+
+  Future<void> _handleSave() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await widget.onSave(_selectedKey);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final s = UiPreferencesScope.of(context).strings;
+    final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+    final headerBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: headerBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        title: Text(
+          s.isEs ? 'Mostrar como' : 'Display As',
+          style: TextStyle(
+            fontSize: 17.5,
+            fontWeight: FontWeight.w600,
+            color: p.textPrimary,
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('display_as_save_btn'),
+            onPressed: _saving ? null : _handleSave,
+            child: _saving
+                ? SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: p.brandPrimary,
+                    ),
+                  )
+                : Text(
+                    s.isEs ? 'Guardar' : 'Save',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: p.textPrimary,
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+          itemCount: kDisplayAsOptions.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
+          itemBuilder: (context, index) {
+            final opt = kDisplayAsOptions[index];
+            final isSelected = opt.key == _selectedKey;
+            return Material(
+              color: p.cardSurface,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                key: Key('display_as_option_${opt.key}'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => setState(() => _selectedKey = opt.key),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 13,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      DisplayAsIconBadge(
+                        displayAs: opt.key,
+                        size: 42,
+                        iconSize: 22,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          opt.label(isEs: s.isEs),
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: isSelected
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                      ),
+                      if (isSelected)
+                        const Icon(
+                          Icons.check_rounded,
+                          size: 22,
+                          color: Color(0xFF3598FF),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Real device activity & command log history screen (`GET /api/v1/events`).
+class DeviceLogsScreen extends StatefulWidget {
+  const DeviceLogsScreen({
+    super.key,
+    required this.deviceName,
+    this.platformDevice,
+    this.platformFleetController,
+  });
+
+  final String deviceName;
+  final PlatformDevice? platformDevice;
+  final PlatformFleetController? platformFleetController;
+
+  @override
+  State<DeviceLogsScreen> createState() => _DeviceLogsScreenState();
+}
+
+class _DeviceLogsScreenState extends State<DeviceLogsScreen> {
+  List<DeviceEventLogItem> _events = const <DeviceEventLogItem>[];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final pDev = widget.platformDevice;
+    final ctrl = widget.platformFleetController;
+    if (pDev == null || ctrl == null) {
+      if (mounted) {
+        setState(() {
+          _events = const <DeviceEventLogItem>[];
+          _loading = false;
+        });
+      }
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final res = await ctrl.loadDeviceEvents(pDev);
+    if (!mounted) return;
+    res.fold(
+      onOk: (list) => setState(() {
+        _events = list;
+        _loading = false;
+      }),
+      onErr: (f) => setState(() {
+        _error = f.toString();
+        _loading = false;
+      }),
+    );
+  }
+
+  String _formatLocalTime(DateTime utc) {
+    final l = utc.toLocal();
+    final dd = l.day.toString().padLeft(2, '0');
+    final mm = l.month.toString().padLeft(2, '0');
+    final hh = l.hour.toString().padLeft(2, '0');
+    final min = l.minute.toString().padLeft(2, '0');
+    final sec = l.second.toString().padLeft(2, '0');
+    return '$dd/$mm/${l.year} $hh:$min:$sec';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final s = UiPreferencesScope.of(context).strings;
+    final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+    final headerBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: headerBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        title: Text(
+          s.isEs ? 'Registros' : 'Logs',
+          style: TextStyle(
+            fontSize: 17.5,
+            fontWeight: FontWeight.w600,
+            color: p.textPrimary,
+          ),
+        ),
+        actions: <Widget>[
+          IconButton(
+            tooltip: s.isEs ? 'Actualizar' : 'Refresh',
+            onPressed: _loading ? null : _load,
+            icon: const Icon(Icons.refresh_rounded, size: 21),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+                ? ListView(
+                    padding: const EdgeInsets.all(24),
+                    children: <Widget>[
+                      const SizedBox(height: 48),
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 40,
+                        color: p.statusDanger,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: p.textSecondary),
+                      ),
+                    ],
+                  )
+                : _events.isEmpty
+                    ? ListView(
+                        padding: const EdgeInsets.all(24),
+                        children: <Widget>[
+                          const SizedBox(height: 60),
+                          Icon(
+                            Icons.history_rounded,
+                            size: 44,
+                            color: p.textHint,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            s.isEs
+                                ? 'No hay registros recientes para ${widget.deviceName}.'
+                                : 'No recent activity logs for ${widget.deviceName}.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: p.textSecondary,
+                            ),
+                          ),
+                        ],
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+                        itemCount: _events.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (context, idx) {
+                          final ev = _events[idx];
+                          final sev = ev.severity.toLowerCase();
+                          final Color dotColor = sev == 'critical'
+                              ? p.statusDanger
+                              : (sev == 'warning'
+                                  ? p.statusWarning
+                                  : const Color(0xFF3598FF));
+                          return Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: p.cardSurface,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Row(
+                                  children: <Widget>[
+                                    Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: dotColor,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        ev.title.isNotEmpty
+                                            ? ev.title
+                                            : ev.eventType.toUpperCase(),
+                                        style: TextStyle(
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: p.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      _formatLocalTime(ev.timestampUtc),
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontFamily: AppTokens.fontNumbers,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (ev.message.isNotEmpty) ...<Widget>[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    ev.message,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.35,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+      ),
+    );
+  }
+}
+
+class _CleanSectionBand extends StatelessWidget {
+  const _CleanSectionBand({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w400,
+          color: p.isDark ? p.textSecondary : const Color(0xFF8C9198),
+        ),
+      ),
+    );
+  }
+}
+
+class _CleanGroupedBlock extends StatelessWidget {
+  const _CleanGroupedBlock({
+    required this.children,
+    required this.dividerColor,
+  });
+
+  final List<Widget> children;
+  final Color dividerColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final spaced = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      spaced.add(children[i]);
+      if (i < children.length - 1) {
+        spaced.add(
+          Divider(
+            color: dividerColor,
+            height: 1,
+            thickness: 1,
+            indent: 18,
+            endIndent: 18,
+          ),
+        );
+      }
+    }
+    return Material(
+      color: p.isDark ? p.cardSurface : const Color(0xFFFFFFFF),
+      child: Column(children: spaced),
+    );
+  }
+}
+
+class _CleanSettingsRow extends StatelessWidget {
+  const _CleanSettingsRow({
+    required this.title,
+    this.rowKey,
+    this.trailingText,
+    this.highlightDot = false,
+    this.onTap,
+  });
+
+  final Key? rowKey;
+  final String title;
+  final String? trailingText;
+  final bool highlightDot;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final valueColor = highlightDot
+        ? const Color(0xFF3598FF)
+        : (p.isDark ? p.textSecondary : const Color(0xFF8C9198));
+    final chevronColor =
+        p.isDark ? p.textHint : const Color(0xFFC4C8CE);
+
+    return InkWell(
+      key: rowKey,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w400,
+                  color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+                ),
+              ),
+            ),
+            if (highlightDot) ...<Widget>[
+              Container(
+                width: 7,
+                height: 7,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFF1524B),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            if (trailingText != null && trailingText!.isNotEmpty)
+              Flexible(
+                child: Text(
+                  trailingText!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight:
+                        highlightDot ? FontWeight.w600 : FontWeight.w400,
+                    color: valueColor,
+                  ),
+                ),
+              ),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: chevronColor,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CleanSettingsToggleRow extends StatelessWidget {
+  const _CleanSettingsToggleRow({
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.switchKey,
+  });
+
+  final Key? switchKey;
+  final String title;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w400,
+                color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+              ),
+            ),
+          ),
+          Switch(
+            key: switchKey,
+            value: value,
+            onChanged: onChanged,
+            activeThumbColor: const Color(0xFF1E90FF),
+            activeTrackColor: const Color(0xFFB6DCFF),
+            inactiveThumbColor: Colors.white,
+            inactiveTrackColor:
+                p.isDark ? const Color(0xFF3E4552) : const Color(0xFFE2E5EA),
+            trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+          ),
+        ],
+      ),
     );
   }
 }

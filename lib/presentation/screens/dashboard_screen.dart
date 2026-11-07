@@ -11,6 +11,7 @@ import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
+import '../widgets/display_as_catalog.dart';
 import '../widgets/switch_device_card.dart';
 import 'fleet_map_screen.dart';
 import 'home_search_screen.dart';
@@ -917,33 +918,43 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
             padding: const EdgeInsets.all(AppTokens.spaceLg),
             child: Row(
               children: <Widget>[
-                Container(
-                  width: 50,
-                  height: 50,
-                  padding: EdgeInsets.all(isPureSwitch ? 7 : 0),
-                  decoration: BoxDecoration(
-                    color: device.isOnline
-                        ? p.brandTintFill.withValues(
-                            alpha: p.isDark ? 0.85 : 0.72,
+                if (isPureSwitch &&
+                    device.displayAs.trim().isNotEmpty &&
+                    normalizeDisplayAsKey(device.displayAs) != 'switch')
+                  DisplayAsIconBadge(
+                    displayAs: device.displayAs,
+                    size: 50,
+                    iconSize: 25,
+                    dimmed: !device.isOnline,
+                  )
+                else
+                  Container(
+                    width: 50,
+                    height: 50,
+                    padding: EdgeInsets.all(isPureSwitch ? 7 : 0),
+                    decoration: BoxDecoration(
+                      color: device.isOnline
+                          ? p.brandTintFill.withValues(
+                              alpha: p.isDark ? 0.85 : 0.72,
+                            )
+                          : p.elevatedInput,
+                      borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+                    ),
+                    child: isPureSwitch
+                        ? Image.asset(
+                            device.isOnline
+                                ? AppAssets.uiid32ListOnline
+                                : AppAssets.uiid32ListOffline,
+                            fit: BoxFit.contain,
                           )
-                        : p.elevatedInput,
-                    borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+                        : Icon(
+                            _iconForCategory(device.category),
+                            color: device.isOnline
+                                ? p.brandPrimary
+                                : p.textSecondary,
+                            size: 25,
+                          ),
                   ),
-                  child: isPureSwitch
-                      ? Image.asset(
-                          device.isOnline
-                              ? AppAssets.uiid32ListOnline
-                              : AppAssets.uiid32ListOffline,
-                          fit: BoxFit.contain,
-                        )
-                      : Icon(
-                          _iconForCategory(device.category),
-                          color: device.isOnline
-                              ? p.brandPrimary
-                              : p.textSecondary,
-                          size: 25,
-                        ),
-                ),
                 const SizedBox(width: AppTokens.spaceMd),
                 Expanded(
                   child: Column(

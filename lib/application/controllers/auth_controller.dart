@@ -47,8 +47,11 @@ final class AuthController extends ChangeNotifier {
     _status = AuthStatus.initializing;
     notifyListeners();
 
+    const compiledUrl = String.fromEnvironment('IOT_API_BASE_URL');
     final savedUrl = await _storage.readApiBaseUrlOverride();
-    if (savedUrl != null && savedUrl.isNotEmpty) {
+    if (compiledUrl.trim().isNotEmpty) {
+      await _apiClient.setBaseUrl(compiledUrl);
+    } else if (savedUrl != null && savedUrl.isNotEmpty) {
       await _apiClient.setBaseUrl(savedUrl);
     }
 
