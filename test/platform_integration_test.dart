@@ -2226,13 +2226,39 @@ void main() {
           isTrue,
         );
 
-        // Open Logs -> displays real event from /api/v1/events
+        // Open Smart Scene -> verifies Scenes / Log tabs and empty state
+        await tester.tap(
+          find.byKey(const Key('device_settings_smart_scene_tile')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Escena inteligente'), findsOneWidget);
+        expect(find.text('Escenas'), findsOneWidget);
+        expect(find.text('Registro'), findsOneWidget);
+        expect(
+          find.text('Sin escenas. Toca "+" para crear una.'),
+          findsOneWidget,
+        );
+        Navigator.of(tester.element(find.byType(DeviceSmartSceneScreen))).pop();
+        await tester.pumpAndSettle();
+
+        // Scroll to Device Info 5-row section and verify Manufacturer, Model, ID, MAC, FW Name
+        await tester.ensureVisible(
+          find.byKey(const Key('device_info_fw_name_row')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Fabricante'), findsOneWidget);
+        expect(find.text('Vesis'), findsOneWidget);
+        expect(find.text('B8:1B:05:BB:BC:2C'), findsOneWidget);
+        expect(find.text('RELAY-WIFI-1CH-MQTT5'), findsOneWidget);
+
+        // Open Logs -> displays real event from /api/v1/events in date-grouped timeline
         await tester.ensureVisible(
           find.byKey(const Key('device_settings_logs_tile')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('device_settings_logs_tile')));
         await tester.pumpAndSettle();
+        expect(find.text('ON'), findsOneWidget);
         expect(find.text('Encendido ejecutado'), findsOneWidget);
         expect(find.text('Canal 1 confirmado en estado ON.'), findsOneWidget);
 

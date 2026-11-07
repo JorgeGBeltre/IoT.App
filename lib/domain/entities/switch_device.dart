@@ -460,6 +460,7 @@ final class SwitchDevice {
     this.room = '',
     this.displayAs = '',
     this.lanControlEnabled = true,
+    this.tempUnit = 'C',
     this.port = 8081,
     this.model = 'Smart Switch',
     this.uiid = 32,
@@ -489,6 +490,7 @@ final class SwitchDevice {
   final String room;
   final String displayAs;
   final bool lanControlEnabled;
+  final String tempUnit;
   final int port;
   final String model;
   final int uiid;
@@ -558,6 +560,7 @@ final class SwitchDevice {
     String? room,
     String? displayAs,
     bool? lanControlEnabled,
+    String? tempUnit,
     int? port,
     String? model,
     int? uiid,
@@ -587,6 +590,7 @@ final class SwitchDevice {
       room: room ?? this.room,
       displayAs: displayAs ?? this.displayAs,
       lanControlEnabled: lanControlEnabled ?? this.lanControlEnabled,
+      tempUnit: tempUnit ?? this.tempUnit,
       port: port ?? this.port,
       model: model ?? this.model,
       uiid: uiid ?? this.uiid,

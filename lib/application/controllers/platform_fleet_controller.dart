@@ -969,6 +969,7 @@ final class PlatformFleetController extends ChangeNotifier {
     bool? lanControlEnabled,
     bool? pushNoticeEnabled,
     bool? offlineAlertEnabled,
+    String? tempUnit,
   }) async {
     _busyDeviceIds.add(device.id);
     notifyListeners();
@@ -991,6 +992,7 @@ final class PlatformFleetController extends ChangeNotifier {
               room: room?.trim(),
               displayAs: displayAs?.trim(),
               lanControlEnabled: lanControlEnabled,
+              tempUnit: tempUnit?.trim(),
             ),
           );
         }
@@ -1005,6 +1007,7 @@ final class PlatformFleetController extends ChangeNotifier {
           pushNoticeEnabled: pushNoticeEnabled ?? device.pushNoticeEnabled,
           offlineAlertEnabled:
               offlineAlertEnabled ?? device.offlineAlertEnabled,
+          tempUnit: tempUnit?.trim() ?? device.tempUnit,
         );
         return Ok(updated);
       }
@@ -1017,6 +1020,7 @@ final class PlatformFleetController extends ChangeNotifier {
         lanControlEnabled: lanControlEnabled,
         pushNoticeEnabled: pushNoticeEnabled,
         offlineAlertEnabled: offlineAlertEnabled,
+        tempUnit: tempUnit,
       );
       if (res case Ok(:final value)) {
         final prev = findById(device.id);

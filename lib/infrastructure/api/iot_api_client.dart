@@ -782,6 +782,7 @@ final class IotApiClient {
     bool? lanControlEnabled,
     bool? pushNoticeEnabled,
     bool? offlineAlertEnabled,
+    String? tempUnit,
     String? model,
     String? manufacturer,
   }) async {
@@ -794,6 +795,7 @@ final class IotApiClient {
         if (pushNoticeEnabled != null) 'pushNoticeEnabled': pushNoticeEnabled,
         if (offlineAlertEnabled != null)
           'offlineAlertEnabled': offlineAlertEnabled,
+        if (tempUnit != null) 'tempUnit': tempUnit.trim(),
         if (model != null) 'model': model.trim(),
         if (manufacturer != null) 'manufacturer': manufacturer.trim(),
       };

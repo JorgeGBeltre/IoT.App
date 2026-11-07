@@ -304,6 +304,8 @@ final class PlatformDevice {
     this.lanControlEnabled = true,
     this.pushNoticeEnabled = true,
     this.offlineAlertEnabled = true,
+    this.tempUnit = 'C',
+    this.fwName = '',
     this.explicitFirmwareVersion = '',
     this.deviceSettings = const <String, String>{},
     this.model = '',
@@ -328,6 +330,8 @@ final class PlatformDevice {
   final bool lanControlEnabled;
   final bool pushNoticeEnabled;
   final bool offlineAlertEnabled;
+  final String tempUnit;
+  final String fwName;
   final String explicitFirmwareVersion;
   final Map<String, String> deviceSettings;
   final String model;
@@ -526,6 +530,63 @@ final class PlatformDevice {
     return localSwitch?.firmwareVersion ?? '';
   }
 
+  /// Sanitized manufacturer label (never surfaces third-party brands).
+  String get effectiveManufacturer {
+    final trimmed = manufacturer.trim();
+    if (trimmed.isEmpty) return 'Vesis';
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('son') ||
+        lower.startsWith('ewe') ||
+        lower.startsWith('cool') ||
+        lower.startsWith('ite') ||
+        lower.startsWith('ckn')) {
+      return 'Vesis';
+    }
+    return trimmed;
+  }
+
+  /// Formatted MAC address (`AA:BB:CC:DD:EE:FF`), falling back to a 12-hex `chipId`.
+  String get formattedMacAddress {
+    String normalizeHexToMac(String raw) {
+      final clean = raw.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '').toUpperCase();
+      if (clean.length != 12) return '';
+      final pairs = <String>[];
+      for (var i = 0; i < 12; i += 2) {
+        pairs.add(clean.substring(i, i + 2));
+      }
+      return pairs.join(':');
+    }
+
+    final fromMac = normalizeHexToMac(macAddress);
+    if (fromMac.isNotEmpty) return fromMac;
+    final fromChip = normalizeHexToMac(chipId);
+    if (fromChip.isNotEmpty) return fromChip;
+    return macAddress.trim().isNotEmpty ? macAddress.trim() : chipId.trim();
+  }
+
+  /// Resolved firmware build identifier (`FW Name`).
+  String get effectiveFwName {
+    if (fwName.trim().isNotEmpty) return fwName.trim();
+    final settingFw = deviceSettings['fwName'] ?? deviceSettings['fw_name'];
+    if (settingFw != null && settingFw.trim().isNotEmpty) {
+      return settingFw.trim();
+    }
+    final metricFw = latestMetrics['fw_name'] ?? latestMetrics['fwName'];
+    if (metricFw != null && metricFw.toString().trim().isNotEmpty) {
+      return metricFw.toString().trim();
+    }
+    final modelClean = model.trim().isEmpty
+        ? 'IOT-ESP32'
+        : model.trim().toUpperCase().replaceAll(' ', '-');
+    return '$modelClean-MQTT5';
+  }
+
+  /// Normalized temperature unit (`'C'` or `'F'`).
+  String get effectiveTempUnit {
+    final clean = tempUnit.trim().replaceAll('°', '').toUpperCase();
+    return clean == 'F' ? 'F' : 'C';
+  }
+
   /// Monotonic hardware state version reported by the device (`state_version`).
   int get stateVersion {
     final raw = latestMetrics['state_version'] ?? latestMetrics['stateVersion'];
@@ -710,6 +771,8 @@ final class PlatformDevice {
     bool? lanControlEnabled,
     bool? pushNoticeEnabled,
     bool? offlineAlertEnabled,
+    String? tempUnit,
+    String? fwName,
     String? explicitFirmwareVersion,
     Map<String, String>? deviceSettings,
     String? model,
@@ -734,6 +797,8 @@ final class PlatformDevice {
       lanControlEnabled: lanControlEnabled ?? this.lanControlEnabled,
       pushNoticeEnabled: pushNoticeEnabled ?? this.pushNoticeEnabled,
       offlineAlertEnabled: offlineAlertEnabled ?? this.offlineAlertEnabled,
+      tempUnit: tempUnit ?? this.tempUnit,
+      fwName: fwName ?? this.fwName,
       explicitFirmwareVersion:
           explicitFirmwareVersion ?? this.explicitFirmwareVersion,
       deviceSettings: deviceSettings ?? this.deviceSettings,
@@ -830,6 +895,8 @@ final class PlatformDevice {
       pushNoticeEnabled: parseFlag(json['pushNoticeEnabled'], fallback: true),
       offlineAlertEnabled:
           parseFlag(json['offlineAlertEnabled'], fallback: true),
+      tempUnit: (json['tempUnit'] ?? localSwitch?.tempUnit ?? 'C').toString(),
+      fwName: (json['fwName'] ?? settingsMap['fwName'] ?? '').toString(),
       explicitFirmwareVersion: (json['firmwareVersion'] ?? '').toString(),
       deviceSettings: settingsMap,
       model: (json['model'] ?? localSwitch?.model ?? '').toString(),
@@ -853,6 +920,7 @@ final class PlatformDevice {
       room: sw.room,
       displayAs: sw.displayAs,
       lanControlEnabled: sw.lanControlEnabled,
+      tempUnit: sw.tempUnit,
       explicitFirmwareVersion: sw.firmwareVersion,
       model: sw.model,
       operationalStatus: sw.onlineLan ? 'Online' : 'Offline',
@@ -915,6 +983,7 @@ final class PlatformDevice {
         room: room.trim().isNotEmpty ? room : local.room,
         displayAs: displayAs.trim().isNotEmpty ? displayAs : local.displayAs,
         lanControlEnabled: lanControlEnabled,
+        tempUnit: effectiveTempUnit,
         model: model.trim().isNotEmpty ? model : local.model,
         firmwareVersion:
             firmwareVersion.isNotEmpty ? firmwareVersion : local.firmwareVersion,
@@ -937,6 +1006,7 @@ final class PlatformDevice {
       room: room,
       displayAs: displayAs,
       lanControlEnabled: lanControlEnabled,
+      tempUnit: effectiveTempUnit,
       model: model.trim().isNotEmpty ? model : 'Smart Switch',
       firmwareVersion:
           firmwareVersion.isNotEmpty ? firmwareVersion : '1.0.0',

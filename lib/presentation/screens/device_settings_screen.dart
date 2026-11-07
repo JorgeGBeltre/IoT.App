@@ -321,6 +321,7 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
     bool? lanControlEnabled,
     bool? pushNoticeEnabled,
     bool? offlineAlertEnabled,
+    String? tempUnit,
   }) async {
     if (platformDev != null && widget.platformFleetController != null) {
       final res = await widget.platformFleetController!.updateDevicePreferences(
@@ -329,6 +330,7 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
         lanControlEnabled: lanControlEnabled,
         pushNoticeEnabled: pushNoticeEnabled,
         offlineAlertEnabled: offlineAlertEnabled,
+        tempUnit: tempUnit,
       );
       if (!mounted) return;
       if (res case Err(:final failure)) {
@@ -342,8 +344,77 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
       device.copyWith(
         displayAs: displayAs,
         lanControlEnabled: lanControlEnabled,
+        tempUnit: tempUnit,
       ),
     );
+  }
+
+  Future<void> _showTempUnitsDialog(
+    BuildContext context,
+    SwitchDevice device,
+    PlatformDevice? platformDev,
+  ) async {
+    final p = context.palette;
+    final s = UiPreferencesScope.of(context).strings;
+    final currentUnit =
+        platformDev?.effectiveTempUnit ??
+        (device.tempUnit.toUpperCase() == 'F' ? 'F' : 'C');
+
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: p.cardSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+                  child: Text(
+                    s.isEs ? 'Unidades de temperatura' : 'Temp. Units',
+                    style: TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                ),
+                ListTile(
+                  key: const Key('temp_unit_option_c'),
+                  title: const Text('°C (Celsius)'),
+                  trailing: currentUnit == 'C'
+                      ? const Icon(
+                          Icons.check_rounded,
+                          color: Color(0xFF3598FF),
+                        )
+                      : null,
+                  onTap: () => Navigator.of(ctx).pop('C'),
+                ),
+                ListTile(
+                  key: const Key('temp_unit_option_f'),
+                  title: const Text('°F (Fahrenheit)'),
+                  trailing: currentUnit == 'F'
+                      ? const Icon(
+                          Icons.check_rounded,
+                          color: Color(0xFF3598FF),
+                        )
+                      : null,
+                  onTap: () => Navigator.of(ctx).pop('F'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (picked == null || picked == currentUnit || !mounted) return;
+    await _updatePreferenceFlags(device, platformDev, tempUnit: picked);
   }
 
   @override
@@ -572,6 +643,21 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
                         platformDev,
                       ),
                     ),
+                    _CleanSettingsRow(
+                      rowKey: const Key('device_settings_smart_scene_tile'),
+                      title: s.isEs ? 'Escena inteligente' : 'Smart Scene',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => DeviceSmartSceneScreen(
+                            deviceName: device.name,
+                            deviceId: device.deviceId,
+                            platformDevice: platformDev,
+                            platformFleetController:
+                                widget.platformFleetController,
+                          ),
+                        ),
+                      ),
+                    ),
                     _CleanSettingsToggleRow(
                       switchKey:
                           const Key('device_settings_lan_control_switch'),
@@ -693,6 +779,15 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
                       ),
                     ),
                     _CleanSettingsRow(
+                      rowKey: const Key('device_settings_temp_units_tile'),
+                      title:
+                          s.isEs ? 'Unidades de temperatura' : 'Temp. Units',
+                      trailingText:
+                          '°${platformDev?.effectiveTempUnit ?? (device.tempUnit.toUpperCase() == 'F' ? 'F' : 'C')}',
+                      onTap: () =>
+                          _showTempUnitsDialog(context, device, platformDev),
+                    ),
+                    _CleanSettingsRow(
                       rowKey: const Key('device_settings_change_wifi_tile'),
                       title: s.wifiUpdateTitle,
                       trailingText: wifiLabel.isNotEmpty
@@ -714,10 +809,54 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
                   ],
                 ),
 
+                // =========================================================
+                // 4. Device Info / Información del dispositivo
+                // =========================================================
+                _CleanSectionBand(
+                  label: s.isEs ? 'Información del dispositivo' : 'Device info',
+                ),
+                _CleanGroupedBlock(
+                  dividerColor: dividerColor,
+                  children: <Widget>[
+                    _CleanReadOnlyInfoRow(
+                      rowKey: const Key('device_info_manufacturer_row'),
+                      title: s.isEs ? 'Fabricante' : 'Manufacturer',
+                      value: platformDev?.effectiveManufacturer ?? 'Vesis',
+                    ),
+                    _CleanReadOnlyInfoRow(
+                      rowKey: const Key('device_info_model_row'),
+                      title: s.isEs ? 'Modelo del dispositivo' : 'Device Model',
+                      value: device.model.trim().isNotEmpty
+                          ? device.model.trim()
+                          : 'Relay-WiFi',
+                    ),
+                    _CleanReadOnlyInfoRow(
+                      rowKey: const Key('device_info_id_row'),
+                      title: s.isEs ? 'ID del dispositivo' : 'Device ID',
+                      value: (platformDev != null &&
+                              platformDev.chipId.trim().isNotEmpty)
+                          ? platformDev.chipId.trim()
+                          : device.deviceId,
+                    ),
+                    _CleanReadOnlyInfoRow(
+                      rowKey: const Key('device_info_mac_row'),
+                      title: s.isEs ? 'Dirección MAC' : 'Mac address',
+                      value: platformDev?.formattedMacAddress ??
+                          device.deviceId,
+                    ),
+                    _CleanReadOnlyInfoRow(
+                      rowKey: const Key('device_info_fw_name_row'),
+                      title: s.isEs ? 'Nombre de firmware' : 'FW Name',
+                      value: platformDev?.effectiveFwName ??
+                          '${device.model.trim().isEmpty ? 'IOT-ESP32' : device.model.trim().toUpperCase().replaceAll(' ', '-')}-MQTT5',
+                    ),
+                  ],
+                ),
+
                 const SizedBox(height: 22),
 
                 // =========================================================
-                // 4. Clean Unlink / Delete Action Card
+                // 5. Clean Unlink / Delete Action Card
                 // =========================================================
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -904,7 +1043,10 @@ class _DisplayAsScreenState extends State<DisplayAsScreen> {
   }
 }
 
-/// Real device activity & command log history screen (`GET /api/v1/events`).
+/// Real device activity & command log history screen (`GET /api/v1/events`)
+/// rendered as a date-grouped vertical timeline (`27/Oct.`, `HH:mm:ss` +
+/// sanitized trigger/source description on line 1, bold `ON`/`OFF` + action
+/// on line 2, with a sky-blue target ring-dot on the newest entry).
 class DeviceLogsScreen extends StatefulWidget {
   const DeviceLogsScreen({
     super.key,
@@ -962,22 +1104,105 @@ class _DeviceLogsScreenState extends State<DeviceLogsScreen> {
     );
   }
 
-  String _formatLocalTime(DateTime utc) {
+  String _formatClockHms(DateTime utc) {
     final l = utc.toLocal();
-    final dd = l.day.toString().padLeft(2, '0');
-    final mm = l.month.toString().padLeft(2, '0');
     final hh = l.hour.toString().padLeft(2, '0');
     final min = l.minute.toString().padLeft(2, '0');
     final sec = l.second.toString().padLeft(2, '0');
-    return '$dd/$mm/${l.year} $hh:$min:$sec';
+    return '$hh:$min:$sec';
+  }
+
+  String _monthAbbrev(int month, {required bool isEs}) {
+    const esMonths = <String>[
+      'Ene.',
+      'Feb.',
+      'Mar.',
+      'Abr.',
+      'May.',
+      'Jun.',
+      'Jul.',
+      'Ago.',
+      'Sept.',
+      'Oct.',
+      'Nov.',
+      'Dic.',
+    ];
+    const enMonths = <String>[
+      'Jan.',
+      'Feb.',
+      'Mar.',
+      'Apr.',
+      'May.',
+      'Jun.',
+      'Jul.',
+      'Aug.',
+      'Sept.',
+      'Oct.',
+      'Nov.',
+      'Dec.',
+    ];
+    final idx = (month - 1).clamp(0, 11);
+    return isEs ? esMonths[idx] : enMonths[idx];
+  }
+
+  String _sanitizeSourceText(DeviceEventLogItem ev, {required bool isEs}) {
+    final raw = ev.message.trim();
+    if (raw.isNotEmpty) {
+      final lower = raw.toLowerCase();
+      if (lower.contains('google') ||
+          lower.contains('alexa') ||
+          lower.contains('ifttt') ||
+          lower.startsWith('son') ||
+          lower.startsWith('ewe')) {
+        return isEs ? 'Activado desde la aplicación' : 'App triggered';
+      }
+      return raw;
+    }
+    final typeLower = ev.eventType.toLowerCase();
+    if (typeLower.contains('command')) {
+      return isEs ? 'Control desde la aplicación' : 'App control triggered';
+    }
+    if (typeLower.contains('schedule') || typeLower.contains('timer')) {
+      return isEs ? 'Ejecución programada' : 'Scheduled timer triggered';
+    }
+    return isEs ? 'Evento del dispositivo' : 'Device event';
+  }
+
+  String _inferActionState(DeviceEventLogItem ev) {
+    final combined = '${ev.title} ${ev.message}'.toUpperCase();
+    if (combined.contains(' OFF') ||
+        combined.endsWith('OFF') ||
+        combined.contains('APAGADO') ||
+        combined.contains('APAGAR')) {
+      return 'OFF';
+    }
+    if (combined.contains(' ON') ||
+        combined.endsWith('ON') ||
+        combined.contains('ENCENDIDO') ||
+        combined.contains('ENCENDER')) {
+      return 'ON';
+    }
+    return '';
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
-    final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+    final canvasBg = p.isDark ? p.pageBg : const Color(0xFFFFFFFF);
     final headerBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+
+    // Group events by local calendar day (preserving newest-first order).
+    final grouped = <({DateTime dayLocal, List<DeviceEventLogItem> items})>[];
+    for (final ev in _events) {
+      final l = ev.timestampUtc.toLocal();
+      final dayKey = DateTime(l.year, l.month, l.day);
+      if (grouped.isEmpty || grouped.last.dayLocal != dayKey) {
+        grouped.add((dayLocal: dayKey, items: <DeviceEventLogItem>[ev]));
+      } else {
+        grouped.last.items.add(ev);
+      }
+    }
 
     return Scaffold(
       backgroundColor: canvasBg,
@@ -1025,7 +1250,7 @@ class _DeviceLogsScreenState extends State<DeviceLogsScreen> {
                       ),
                     ],
                   )
-                : _events.isEmpty
+                : grouped.isEmpty
                     ? ListView(
                         padding: const EdgeInsets.all(24),
                         children: <Widget>[
@@ -1048,71 +1273,196 @@ class _DeviceLogsScreenState extends State<DeviceLogsScreen> {
                           ),
                         ],
                       )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
-                        itemCount: _events.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
-                        itemBuilder: (context, idx) {
-                          final ev = _events[idx];
-                          final sev = ev.severity.toLowerCase();
-                          final Color dotColor = sev == 'critical'
-                              ? p.statusDanger
-                              : (sev == 'warning'
-                                  ? p.statusWarning
-                                  : const Color(0xFF3598FF));
-                          return Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: p.cardSurface,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 32),
+                        itemCount: grouped.length,
+                        itemBuilder: (context, groupIdx) {
+                          final group = grouped[groupIdx];
+                          final dayStr =
+                              group.dayLocal.day.toString().padLeft(2, '0');
+                          final monthStr = _monthAbbrev(
+                            group.dayLocal.month,
+                            isEs: s.isEs,
+                          );
+
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 18),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Row(
-                                  children: <Widget>[
-                                    Container(
-                                      width: 8,
-                                      height: 8,
-                                      decoration: BoxDecoration(
-                                        color: dotColor,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        ev.title.isNotEmpty
-                                            ? ev.title
-                                            : ev.eventType.toUpperCase(),
-                                        style: TextStyle(
-                                          fontSize: 14.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: p.textPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                    Text(
-                                      _formatLocalTime(ev.timestampUtc),
+                                // Date header: `27/Oct.`
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: RichText(
+                                    text: TextSpan(
                                       style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontFamily: AppTokens.fontNumbers,
-                                        color: p.textSecondary,
+                                        color: p.isDark
+                                            ? p.textPrimary
+                                            : const Color(0xFF1A1D21),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                                if (ev.message.isNotEmpty) ...<Widget>[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    ev.message,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      height: 1.35,
-                                      color: p.textSecondary,
+                                      children: <InlineSpan>[
+                                        TextSpan(
+                                          text: dayStr,
+                                          style: const TextStyle(
+                                            fontSize: 22,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        TextSpan(
+                                          text: '/$monthStr',
+                                          style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w400,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ],
+                                ),
+                                ...List<Widget>.generate(group.items.length, (
+                                  itemIdx,
+                                ) {
+                                  final ev = group.items[itemIdx];
+                                  final isNewest =
+                                      groupIdx == 0 && itemIdx == 0;
+                                  final isLastInGroup =
+                                      itemIdx == group.items.length - 1;
+                                  final stateBadge = _inferActionState(ev);
+                                  final rawTitle = ev.title.trim();
+                                  final sourceDesc = _sanitizeSourceText(
+                                    ev,
+                                    isEs: s.isEs,
+                                  );
+
+                                  return IntrinsicHeight(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: <Widget>[
+                                        // Left vertical timeline column
+                                        SizedBox(
+                                          width: 24,
+                                          child: Column(
+                                            children: <Widget>[
+                                              const SizedBox(height: 3),
+                                              _TimelineTargetDot(
+                                                active: isNewest,
+                                              ),
+                                              Expanded(
+                                                child: Container(
+                                                  width: 1.2,
+                                                  color: isLastInGroup
+                                                      ? Colors.transparent
+                                                      : (p.isDark
+                                                            ? p.dividerLine
+                                                            : const Color(
+                                                                0xFFEAECEF,
+                                                              )),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        // Right event details
+                                        Expanded(
+                                          child: Padding(
+                                            padding: const EdgeInsets.only(
+                                              bottom: 16,
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: <Widget>[
+                                                Row(
+                                                  children: <Widget>[
+                                                    Text(
+                                                      _formatClockHms(
+                                                        ev.timestampUtc,
+                                                      ),
+                                                      style: TextStyle(
+                                                        fontSize: 14.5,
+                                                        fontWeight:
+                                                            FontWeight.w400,
+                                                        fontFamily: AppTokens
+                                                            .fontNumbers,
+                                                        color: p.isDark
+                                                            ? p.textPrimary
+                                                            : const Color(
+                                                                0xFF1A1D21,
+                                                              ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 12),
+                                                    Expanded(
+                                                      child: Text(
+                                                        sourceDesc,
+                                                        maxLines: 2,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontSize: 14,
+                                                          color: p.isDark
+                                                              ? p.textSecondary
+                                                              : const Color(
+                                                                  0xFF8C9198,
+                                                                ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Wrap(
+                                                  spacing: 8,
+                                                  crossAxisAlignment:
+                                                      WrapCrossAlignment.center,
+                                                  children: <Widget>[
+                                                    if (stateBadge.isNotEmpty &&
+                                                        rawTitle.toUpperCase() !=
+                                                            stateBadge)
+                                                      Text(
+                                                        stateBadge,
+                                                        style: TextStyle(
+                                                          fontSize: 15,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: p.isDark
+                                                              ? p.textPrimary
+                                                              : const Color(
+                                                                  0xFF1A1D21,
+                                                                ),
+                                                        ),
+                                                      ),
+                                                    Text(
+                                                      rawTitle.isNotEmpty
+                                                          ? rawTitle
+                                                          : (stateBadge
+                                                                    .isNotEmpty
+                                                                ? stateBadge
+                                                                : ev.eventType
+                                                                      .toUpperCase()),
+                                                      style: TextStyle(
+                                                        fontSize: 15,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: p.isDark
+                                                            ? p.textPrimary
+                                                            : const Color(
+                                                                0xFF1A1D21,
+                                                              ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
                               ],
                             ),
                           );
@@ -1121,6 +1471,687 @@ class _DeviceLogsScreenState extends State<DeviceLogsScreen> {
       ),
     );
   }
+}
+
+class _TimelineTargetDot extends StatelessWidget {
+  const _TimelineTargetDot({required this.active});
+
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final ringColor = active
+        ? const Color(0xFFD6EAFF)
+        : const Color(0xFFE8EAEE);
+    final coreColor = active
+        ? const Color(0xFF3598FF)
+        : const Color(0xFFC4C8CE);
+    return Container(
+      width: 14,
+      height: 14,
+      decoration: BoxDecoration(
+        color: ringColor,
+        shape: BoxShape.circle,
+      ),
+      alignment: Alignment.center,
+      child: Container(
+        width: 6,
+        height: 6,
+        decoration: BoxDecoration(
+          color: coreColor,
+          shape: BoxShape.circle,
+        ),
+      ),
+    );
+  }
+}
+
+/// Dedicated `Smart Scene` (`Escena inteligente`) screen for a device with
+/// `Scenes` (`Escenas`) and `Log` (`Registro`) tabs, short sky-blue underline
+/// indicator, vector clipboard/person empty-state illustration, and quick
+/// scene creation (`+`).
+class DeviceSmartSceneScreen extends StatefulWidget {
+  const DeviceSmartSceneScreen({
+    super.key,
+    required this.deviceName,
+    required this.deviceId,
+    this.platformDevice,
+    this.platformFleetController,
+  });
+
+  final String deviceName;
+  final String deviceId;
+  final PlatformDevice? platformDevice;
+  final PlatformFleetController? platformFleetController;
+
+  @override
+  State<DeviceSmartSceneScreen> createState() => _DeviceSmartSceneScreenState();
+}
+
+class _DeviceSmartSceneScreenState extends State<DeviceSmartSceneScreen> {
+  int _selectedTab = 0;
+  final List<({String id, String name, String trigger, bool turnOn, bool enabled, DateTime createdAt})>
+      _customScenes = <({
+        String id,
+        String name,
+        String trigger,
+        bool turnOn,
+        bool enabled,
+        DateTime createdAt,
+      })>[];
+  final List<({String title, String detail, DateTime timestamp})> _sceneLogs =
+      <({String title, String detail, DateTime timestamp})>[];
+
+  Future<void> _openCreateSceneSheet(BuildContext context) async {
+    final p = context.palette;
+    final s = UiPreferencesScope.of(context).strings;
+    final nameCtrl = TextEditingController(
+      text: s.isEs
+          ? 'Escena ${widget.deviceName}'
+          : '${widget.deviceName} Scene',
+    );
+    var turnOn = true;
+    var triggerLabel = s.isEs
+        ? 'Ejecución manual (Toque rápido)'
+        : 'Tap-to-Run (Manual)';
+
+    final created = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.cardSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  16,
+                  18,
+                  MediaQuery.of(ctx).viewInsets.bottom + 18,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(
+                      s.isEs
+                          ? 'Nueva escena inteligente'
+                          : 'New Smart Scene',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      key: const Key('smart_scene_name_input'),
+                      controller: nameCtrl,
+                      decoration: InputDecoration(
+                        labelText:
+                            s.isEs ? 'Nombre de la escena' : 'Scene Name',
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      s.isEs ? 'Condición de disparo' : 'Trigger condition',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <String>[
+                        s.isEs
+                            ? 'Ejecución manual (Toque rápido)'
+                            : 'Tap-to-Run (Manual)',
+                        s.isEs ? 'Al anochecer (19:00)' : 'At Sunset (19:00)',
+                        s.isEs ? 'Al amanecer (06:30)' : 'At Sunrise (06:30)',
+                      ].map((opt) {
+                        return ChoiceChip(
+                          label: Text(opt),
+                          selected: triggerLabel == opt,
+                          onSelected: (_) =>
+                              setSheetState(() => triggerLabel = opt),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      s.isEs ? 'Acción del dispositivo' : 'Device action',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: ChoiceChip(
+                            key: const Key('smart_scene_action_on'),
+                            label: Text(s.isEs ? 'Encender (ON)' : 'Turn ON'),
+                            selected: turnOn,
+                            onSelected: (_) =>
+                                setSheetState(() => turnOn = true),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ChoiceChip(
+                            key: const Key('smart_scene_action_off'),
+                            label: Text(s.isEs ? 'Apagar (OFF)' : 'Turn OFF'),
+                            selected: !turnOn,
+                            onSelected: (_) =>
+                                setSheetState(() => turnOn = false),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    FilledButton(
+                      key: const Key('smart_scene_save_btn'),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: Text(s.isEs ? 'Guardar escena' : 'Save Scene'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (created != true || !mounted) return;
+    final cleanName = nameCtrl.text.trim().isNotEmpty
+        ? nameCtrl.text.trim()
+        : (s.isEs ? 'Escena inteligente' : 'Smart Scene');
+    final now = DateTime.now();
+    setState(() {
+      _customScenes.insert(
+        0,
+        (
+          id: 'sc_${now.millisecondsSinceEpoch}',
+          name: cleanName,
+          trigger: triggerLabel,
+          turnOn: turnOn,
+          enabled: true,
+          createdAt: now,
+        ),
+      );
+      _sceneLogs.insert(
+        0,
+        (
+          title: cleanName,
+          detail:
+              '${widget.deviceName} -> ${turnOn ? "ON" : "OFF"} ($triggerLabel)',
+          timestamp: now,
+        ),
+      );
+    });
+  }
+
+  Future<void> _executeScene(
+    ({
+      String id,
+      String name,
+      String trigger,
+      bool turnOn,
+      bool enabled,
+      DateTime createdAt,
+    }) scene,
+  ) async {
+    final s = UiPreferencesScope.of(context).strings;
+    final pDev = widget.platformDevice;
+    final ctrl = widget.platformFleetController;
+    if (pDev != null && ctrl != null) {
+      await ctrl.setAllSwitchChannels(pDev, turnOn: scene.turnOn);
+    }
+    if (!mounted) return;
+    setState(() {
+      _sceneLogs.insert(
+        0,
+        (
+          title: scene.name,
+          detail:
+              '${widget.deviceName}: ${scene.turnOn ? "ON" : "OFF"} (${s.isEs ? "Ejecutada" : "Executed"})',
+          timestamp: DateTime.now(),
+        ),
+      );
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          s.isEs
+              ? 'Escena "${scene.name}" ejecutada.'
+              : 'Scene "${scene.name}" executed.',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final s = UiPreferencesScope.of(context).strings;
+    final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+    final headerBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: headerBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        title: Text(
+          s.isEs ? 'Escena inteligente' : 'Smart Scene',
+          style: TextStyle(
+            fontSize: 17.5,
+            fontWeight: FontWeight.w600,
+            color: p.textPrimary,
+          ),
+        ),
+        actions: <Widget>[
+          IconButton(
+            key: const Key('smart_scene_add_btn'),
+            tooltip: s.isEs ? 'Crear escena' : 'Create scene',
+            onPressed: () => _openCreateSceneSheet(context),
+            icon: Icon(
+              Icons.add_rounded,
+              size: 26,
+              color: p.isDark ? p.textPrimary : const Color(0xFF2C3137),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // Sub-header tabs: `Scenes` | `Log`
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+            child: Row(
+              children: <Widget>[
+                _SmartSceneTabItem(
+                  tabKey: const Key('smart_scene_tab_scenes'),
+                  label: s.isEs ? 'Escenas' : 'Scenes',
+                  selected: _selectedTab == 0,
+                  onTap: () => setState(() => _selectedTab = 0),
+                ),
+                const SizedBox(width: 24),
+                _SmartSceneTabItem(
+                  tabKey: const Key('smart_scene_tab_log'),
+                  label: s.isEs ? 'Registro' : 'Log',
+                  selected: _selectedTab == 1,
+                  onTap: () => setState(() => _selectedTab = 1),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _selectedTab == 0
+                ? (_customScenes.isEmpty
+                      ? Center(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 32,
+                              vertical: 24,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                const SizedBox(
+                                  width: 210,
+                                  height: 175,
+                                  child: CustomPaint(
+                                    painter:
+                                        _SmartSceneClipboardIllustrationPainter(),
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                Text(
+                                  s.isEs
+                                      ? 'Sin escenas. Toca "+" para crear una.'
+                                      : 'No scenes. Tap "+" to create one.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w400,
+                                    color: p.isDark
+                                        ? p.textSecondary
+                                        : const Color(0xFF8C9198),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+                          itemCount: _customScenes.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (context, idx) {
+                            final sc = _customScenes[idx];
+                            return Material(
+                              color: p.cardSurface,
+                              borderRadius: BorderRadius.circular(14),
+                              child: ListTile(
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
+                                ),
+                                title: Text(
+                                  sc.name,
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                                subtitle: Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    '${sc.trigger} • ${sc.turnOn ? "ON" : "OFF"}',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                                trailing: FilledButton.tonal(
+                                  onPressed: () => _executeScene(sc),
+                                  child: Text(
+                                    s.isEs ? 'Ejecutar' : 'Run',
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ))
+                : (_sceneLogs.isEmpty
+                      ? Center(
+                          child: Text(
+                            s.isEs
+                                ? 'Sin registros de ejecución de escenas.'
+                                : 'No scene execution logs yet.',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              color: p.isDark
+                                  ? p.textSecondary
+                                  : const Color(0xFF8C9198),
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+                          itemCount: _sceneLogs.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (context, idx) {
+                            final item = _sceneLogs[idx];
+                            final hh = item.timestamp.hour
+                                .toString()
+                                .padLeft(2, '0');
+                            final mm = item.timestamp.minute
+                                .toString()
+                                .padLeft(2, '0');
+                            final ss = item.timestamp.second
+                                .toString()
+                                .padLeft(2, '0');
+                            return Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: p.cardSurface,
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  const _TimelineTargetDot(active: true),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          item.title,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                            color: p.textPrimary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          item.detail,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: p.textSecondary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    '$hh:$mm:$ss',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontFamily: AppTokens.fontNumbers,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        )),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SmartSceneTabItem extends StatelessWidget {
+  const _SmartSceneTabItem({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.tabKey,
+  });
+
+  final Key? tabKey;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return GestureDetector(
+      key: tabKey,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+              color: selected
+                  ? (p.isDark ? p.textPrimary : const Color(0xFF1A1D21))
+                  : (p.isDark ? p.textSecondary : const Color(0xFF6B7078)),
+            ),
+          ),
+          const SizedBox(height: 5),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: selected ? 18 : 0,
+            height: 3.2,
+            decoration: BoxDecoration(
+              color: selected ? const Color(0xFF3598FF) : Colors.transparent,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Custom vector painter rendering the soft sky-blue clipboard, document lines,
+/// clouds, paper plane, and standing figure for the Smart Scene empty state.
+class _SmartSceneClipboardIllustrationPainter extends CustomPainter {
+  const _SmartSceneClipboardIllustrationPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+
+    // Soft clouds in background
+    final cloudPaint = Paint()
+      ..color = const Color(0xFFDCE9FA)
+      ..style = PaintingStyle.fill;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx - 46, cy - 58), width: 36, height: 14),
+        const Radius.circular(7),
+      ),
+      cloudPaint,
+    );
+    canvas.drawCircle(Offset(cx - 48, cy - 64), 9, cloudPaint);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx + 46, cy - 62), width: 32, height: 12),
+        const Radius.circular(6),
+      ),
+      cloudPaint,
+    );
+    canvas.drawCircle(Offset(cx + 46, cy - 67), 7.5, cloudPaint);
+
+    // Ground shadow oval
+    final shadowPaint = Paint()
+      ..color = const Color(0xFFE5EDF9)
+      ..style = PaintingStyle.fill;
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx + 8, cy + 56), width: 92, height: 12),
+      shadowPaint,
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx - 34, cy + 58), width: 42, height: 9),
+      shadowPaint,
+    );
+
+    // Clipboard body
+    final boardRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx + 10, cy + 4), width: 66, height: 86),
+      const Radius.circular(9),
+    );
+    canvas.drawRRect(
+      boardRect,
+      Paint()..color = const Color(0xFF7EB4FC),
+    );
+    final innerBoardRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx + 10, cy + 5), width: 56, height: 74),
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(
+      innerBoardRect,
+      Paint()..color = const Color(0xFFADCFFC),
+    );
+
+    // Clipboard top clip
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(cx + 10, cy - 39), width: 22, height: 8),
+        const Radius.circular(4),
+      ),
+      Paint()..color = const Color(0xFF5D9DF8),
+    );
+    canvas.drawCircle(
+      Offset(cx + 10, cy - 42),
+      4,
+      Paint()
+        ..color = const Color(0xFF5D9DF8)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+
+    // White sheet of paper curving slightly at bottom
+    final sheetRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx + 7, cy + 3), width: 48, height: 64),
+      const Radius.circular(5),
+    );
+    canvas.drawRRect(sheetRect, Paint()..color = Colors.white);
+
+    // Checklist lines on paper
+    final linePaint = Paint()
+      ..color = const Color(0xFFBBD7FD)
+      ..strokeWidth = 2.6
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 5; i++) {
+      final ly = cy - 17 + (i * 9.5);
+      canvas.drawLine(Offset(cx - 9, ly), Offset(cx + 21 - (i % 2) * 6, ly), linePaint);
+    }
+
+    // Small paper plane above clipboard
+    final planePath = Path()
+      ..moveTo(cx - 18, cy - 46)
+      ..lineTo(cx - 6, cy - 43)
+      ..lineTo(cx - 14, cy - 38)
+      ..close();
+    canvas.drawPath(planePath, Paint()..color = const Color(0xFF8CC0FD));
+
+    // Standing character on the left of the clipboard
+    // Legs
+    final legPaint = Paint()
+      ..color = const Color(0xFF4B8BF5)
+      ..strokeWidth = 5.5
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(cx - 36, cy + 25), Offset(cx - 38, cy + 54), legPaint);
+    canvas.drawLine(Offset(cx - 28, cy + 25), Offset(cx - 26, cy + 54), legPaint);
+
+    // Torso (warm amber sweater)
+    final torsoRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(cx - 32, cy + 12), width: 18, height: 28),
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(torsoRect, Paint()..color = const Color(0xFFFFC82C));
+
+    // Head & hair
+    canvas.drawCircle(
+      Offset(cx - 32, cy - 9),
+      7.5,
+      Paint()..color = const Color(0xFFFFDFC4),
+    );
+    canvas.drawArc(
+      Rect.fromCircle(center: Offset(cx - 32, cy - 10), radius: 8),
+      3.0,
+      3.5,
+      true,
+      Paint()..color = const Color(0xFF1E2229),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _CleanSectionBand extends StatelessWidget {
@@ -1254,6 +2285,53 @@ class _CleanSettingsRow extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _CleanReadOnlyInfoRow extends StatelessWidget {
+  const _CleanReadOnlyInfoRow({
+    required this.title,
+    required this.value,
+    this.rowKey,
+  });
+
+  final Key? rowKey;
+  final String title;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      key: rowKey,
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w400,
+                color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: SelectableText(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w400,
+                color: p.isDark ? p.textSecondary : const Color(0xFF8C9198),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1451,7 +2529,12 @@ class PowerOnStateScreen extends StatelessWidget {
   }
 }
 
-/// Dedicated Inching / Auto-Off Pulse configuration screen (`500 ms` intervals).
+/// Dedicated Inching / Auto-Off Pulse configuration screen (`500 ms` intervals)
+/// matching the clean grouped design:
+/// - Top-right `Guardar` / `Save` action
+/// - Grouped white block with `Inching Settings` toggle + `Inching` (`0.5sec >`) duration row
+/// - Muted `ⓘ` explanation caption below the white block
+/// - Bottom centered sky-blue link `Which scenarios is the inching mode used for?`
 class InchingSettingsScreen extends StatefulWidget {
   const InchingSettingsScreen({
     super.key,
@@ -1471,58 +2554,228 @@ class InchingSettingsScreen extends StatefulWidget {
 }
 
 class _InchingSettingsScreenState extends State<InchingSettingsScreen> {
-  final TextEditingController _msCtrl = TextEditingController();
   bool _initialized = false;
+  bool _enabled = false;
+  int _widthMs = 500;
+  bool _saving = false;
 
-  @override
-  void dispose() {
-    _msCtrl.dispose();
-    super.dispose();
+  String _formatPulseSeconds(int widthMs, {required bool isEs}) {
+    final sec = widthMs / 1000.0;
+    final formatted = (widthMs % 1000 == 0 && widthMs >= 1000)
+        ? sec.toStringAsFixed(1)
+        : sec.toStringAsFixed(1);
+    return isEs ? '$formatted s' : '${formatted}sec';
   }
 
-  Future<void> _applyPulse(
+  Future<void> _saveAndClose(
     SwitchDevice device,
     PlatformDevice? platformDev,
-    bool enabled,
-    int ms,
   ) async {
+    if (_saving) return;
     final s = UiPreferencesScope.of(context).strings;
-    final check = ProvisioningValidators.validatePulseWidthMs(ms);
+    final check = ProvisioningValidators.validatePulseWidthMs(_widthMs);
     if (check case Err(:final failure)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(failure.toString())),
       );
       return;
     }
-    _msCtrl.text = ms.toString();
-    final cfg = PulseConfig(enabled: enabled, widthMs: ms);
 
-    Result<Object?> res;
-    if (platformDev != null && widget.platformFleetController != null) {
-      res = await widget.platformFleetController!
-          .setSwitchPulseConfig(platformDev, cfg);
-    } else if (widget.fleetController != null) {
-      res = await widget.fleetController!.setPulseConfig(device, cfg);
-    } else {
-      return;
-    }
+    setState(() => _saving = true);
+    try {
+      final cfg = PulseConfig(enabled: _enabled, widthMs: _widthMs);
+      Result<Object?>? res;
+      if (platformDev != null && widget.platformFleetController != null) {
+        res = await widget.platformFleetController!.setSwitchPulseConfig(
+          platformDev,
+          cfg,
+        );
+      } else if (widget.fleetController != null) {
+        res = await widget.fleetController!.setPulseConfig(device, cfg);
+      }
 
-    if (!mounted) return;
-    res.fold(
-      onOk: (_) => ScaffoldMessenger.of(context).showSnackBar(
+      if (!mounted) return;
+      if (res != null && res is Err) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res.failureOrNull.toString())),
+        );
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            enabled
+            _enabled
                 ? (s.isEs
-                    ? 'Modo pulso activado (${(ms / 1000).toStringAsFixed(1)} s).'
-                    : 'Inching ON ($ms ms).')
+                      ? 'Modo pulso activado (${_formatPulseSeconds(_widthMs, isEs: true)}).'
+                      : 'Inching ON (${_formatPulseSeconds(_widthMs, isEs: false)}).')
                 : (s.isEs ? 'Modo pulso desactivado.' : 'Inching disabled.'),
           ),
         ),
+      );
+      Navigator.of(context).pop();
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  Future<void> _openDurationPickerSheet(
+    BuildContext context, {
+    required bool isEs,
+  }) async {
+    final p = context.palette;
+    // Steps of 500 ms from 0.5 s (500 ms) to 60.0 s (60000 ms), plus common longer steps
+    final stepsMs = <int>[
+      for (var ms = 500; ms <= 60000; ms += 500) ms,
+      120000,
+      300000,
+      600000,
+      1800000,
+      3600000,
+    ];
+    var tempMs = _widthMs;
+    final foundIdx = stepsMs.indexOf(tempMs);
+    final initialIdx = foundIdx >= 0 ? foundIdx : 0;
+    final wheelCtrl = FixedExtentScrollController(initialItem: initialIdx);
+
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: p.cardSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
-      onErr: (f) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(f.toString())),
+      builder: (ctx) {
+        return SafeArea(
+          child: SizedBox(
+            height: 300,
+            child: Column(
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: Text(isEs ? 'Cancelar' : 'Cancel'),
+                      ),
+                      Text(
+                        isEs ? 'Duración del pulso' : 'Inching Duration',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                      TextButton(
+                        key: const Key('inching_duration_confirm_btn'),
+                        onPressed: () => Navigator.of(ctx).pop(tempMs),
+                        child: Text(
+                          isEs ? 'Aceptar' : 'OK',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF3598FF),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListWheelScrollView.useDelegate(
+                    controller: wheelCtrl,
+                    itemExtent: 42,
+                    physics: const FixedExtentScrollPhysics(),
+                    onSelectedItemChanged: (idx) {
+                      tempMs = stepsMs[idx];
+                    },
+                    childDelegate: ListWheelChildBuilderDelegate(
+                      childCount: stepsMs.length,
+                      builder: (ctx, idx) {
+                        final valMs = stepsMs[idx];
+                        return Center(
+                          child: Text(
+                            _formatPulseSeconds(valMs, isEs: isEs),
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w500,
+                              color: p.textPrimary,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    wheelCtrl.dispose();
+    if (picked != null && mounted) {
+      setState(() => _widthMs = picked);
+    }
+  }
+
+  void _showInchingScenariosSheet(BuildContext context, {required bool isEs}) {
+    final p = context.palette;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.cardSurface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  isEs
+                      ? '¿En qué escenarios se utiliza el modo de pulso?'
+                      : 'Which scenarios is the inching mode used for?',
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  isEs
+                      ? '• Portones eléctricos y puertas de garaje que requieren un pulso seco momentáneo (0.5 s - 1.0 s) para accionar el motor.\n'
+                            '• Cerraduras electromagnéticas y abrepuertas de acceso.\n'
+                            '• Luces de pasillo, bombas de agua o extractores que deben apagarse automáticamente tras unos minutos de uso.'
+                      : '• Garage doors and motorized gates requiring a brief dry-contact pulse (0.5sec - 1.0sec).\n'
+                            '• Electric strikes and access control locks.\n'
+                            '• Hallway lights, pumps, or exhaust fans that should turn off automatically after a set duration.',
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.45,
+                    color: p.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: Text(isEs ? 'Entendido' : 'Got it'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1530,7 +2783,6 @@ class _InchingSettingsScreenState extends State<InchingSettingsScreen> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
-    const presetsMs = <int>[500, 1000, 2000, 5000, 10000, 30000, 60000];
     final listenables = <Listenable>[
       if (widget.fleetController != null) widget.fleetController!,
       if (widget.platformFleetController != null)
@@ -1550,102 +2802,133 @@ class _InchingSettingsScreenState extends State<InchingSettingsScreen> {
         }
 
         if (!_initialized) {
-          _msCtrl.text = device.pulse.widthMs.toString();
+          _enabled = device.pulse.enabled;
+          _widthMs = device.pulse.widthMs >= 500 ? device.pulse.widthMs : 500;
           _initialized = true;
         }
 
+        final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+        final headerBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+        final dividerColor =
+            p.isDark ? p.dividerLine : const Color(0xFFEEEEEE);
+
         return Scaffold(
-          backgroundColor: p.pageBg,
-          appBar: AppBar(title: Text(s.inchingTitle)),
-          body: ListView(
-            padding: const EdgeInsets.all(AppTokens.spaceLg),
-            children: <Widget>[
-              _SettingsGroupCard(
-                children: <Widget>[
-                  SwitchListTile.adaptive(
-                    title: Text(
-                      s.inchingAction,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    subtitle: Text(s.inchingRangeHint),
-                    value: device.pulse.enabled,
-                    onChanged: (enabled) {
-                      final ms = int.tryParse(_msCtrl.text.trim()) ??
-                          device.pulse.widthMs;
-                      _applyPulse(device, platformDev, enabled, ms);
-                    },
-                  ),
-                ],
+          backgroundColor: canvasBg,
+          appBar: AppBar(
+            backgroundColor: headerBg,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            centerTitle: true,
+            title: Text(
+              s.isEs ? 'Ajustes de pulso' : 'Inching Settings',
+              style: TextStyle(
+                fontSize: 17.5,
+                fontWeight: FontWeight.w600,
+                color: p.textPrimary,
               ),
-              const SizedBox(height: AppTokens.spaceLg),
-              Container(
-                padding: const EdgeInsets.all(AppTokens.spaceLg),
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                  border: Border.all(color: p.dividerLine),
-                  boxShadow: p.cardShadows,
+            ),
+            actions: <Widget>[
+              TextButton(
+                key: const Key('inching_save_btn'),
+                onPressed: _saving
+                    ? null
+                    : () => _saveAndClose(device, platformDev),
+                child: Text(
+                  s.isEs ? 'Guardar' : 'Save',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w500,
+                    color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+                  ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              ),
+              const SizedBox(width: 6),
+            ],
+          ),
+          body: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const SizedBox(height: 10),
+                _CleanGroupedBlock(
+                  dividerColor: dividerColor,
                   children: <Widget>[
-                    Text(
-                      s.isEs
-                          ? 'Duración rápida del pulso'
-                          : 'Quick Pulse Presets',
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: p.textPrimary,
+                    _CleanSettingsToggleRow(
+                      switchKey: const Key('inching_enable_switch'),
+                      title: s.isEs ? 'Ajustes de pulso' : 'Inching Settings',
+                      value: _enabled,
+                      onChanged: (val) => setState(() => _enabled = val),
+                    ),
+                    _CleanSettingsRow(
+                      rowKey: const Key('inching_duration_row'),
+                      title: s.isEs ? 'Pulso' : 'Inching',
+                      trailingText: _formatPulseSeconds(
+                        _widthMs,
+                        isEs: s.isEs,
                       ),
-                    ),
-                    const SizedBox(height: AppTokens.spaceSm),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: presetsMs.map((preset) {
-                        final label = preset < 1000
-                            ? '$preset ms'
-                            : '${preset ~/ 1000} s';
-                        final selected =
-                            device.pulse.enabled && device.pulse.widthMs == preset;
-                        return ChoiceChip(
-                          label: Text(label),
-                          selected: selected,
-                          onSelected: (_) =>
-                              _applyPulse(device, platformDev, true, preset),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: AppTokens.spaceLg),
-                    TextField(
-                      controller: _msCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: s.isEs
-                            ? 'Duración personalizada en ms (múltiplo de 500)'
-                            : 'Custom duration in ms (multiple of 500)',
-                      ),
-                    ),
-                    const SizedBox(height: AppTokens.spaceMd),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () {
-                          final ms = int.tryParse(_msCtrl.text.trim()) ?? 1000;
-                          _applyPulse(device, platformDev, true, ms);
-                        },
-                        child: Text(
-                          s.isEs
-                              ? 'Guardar duración del pulso'
-                              : 'Save Pulse Width',
-                        ),
+                      onTap: () => _openDurationPickerSheet(
+                        context,
+                        isEs: s.isEs,
                       ),
                     ),
                   ],
                 ),
-              ),
-            ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Padding(
+                        padding: EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.info_rounded,
+                          size: 16,
+                          color: Color(0xFF9EA3AA),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          s.isEs
+                              ? 'Cuando el modo de pulso está activado, el dispositivo se apagará automáticamente después del tiempo configurado tras cada encendido.'
+                              : 'When inching mode is enabled,the device will automatically turn off after being on for a while after each start.',
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.38,
+                            color: p.isDark
+                                ? p.textSecondary
+                                : const Color(0xFF8C9198),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Spacer(),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+                  child: Center(
+                    child: TextButton(
+                      key: const Key('inching_scenarios_link'),
+                      onPressed: () =>
+                          _showInchingScenariosSheet(context, isEs: s.isEs),
+                      child: Text(
+                        s.isEs
+                            ? '¿En qué escenarios se utiliza el modo de pulso?'
+                            : 'Which scenarios is the inching mode used for?',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w400,
+                          color: Color(0xFF3598FF),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },

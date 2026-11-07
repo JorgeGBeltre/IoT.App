@@ -104,289 +104,325 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
     final initialLocal = existing?.toLocalSchedule();
 
     var selectedHour = initialLocal?.hourLocal ?? 7;
-    var selectedMinute = initialLocal?.minuteLocal ?? 30;
-    var weekdaysMask = initialLocal?.weekdaysLocal ?? 0x3E;
-    var turnOn = existing?.targetSwitchOn ?? true;
+    var selectedMinute = initialLocal?.minuteLocal ?? 0;
+    var weekdaysMask = initialLocal?.weekdaysLocal ?? 0x7F;
+    var turnOn = existing?.targetSwitchOn ?? false;
     var targetChannel = existing?.channel ?? (isMulti ? 0 : 1);
 
-    final result = await showModalBottomSheet<ScheduledTimer>(
+    final hourWheelCtrl =
+        FixedExtentScrollController(initialItem: selectedHour);
+    final minWheelCtrl =
+        FixedExtentScrollController(initialItem: selectedMinute);
+
+    final outcome = await showModalBottomSheet<({ScheduledTimer? saved, bool deleted})>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         final p = sheetCtx.palette;
         final s = UiPreferencesScope.of(sheetCtx).strings;
-        const dayLettersEs = <String>['D', 'L', 'M', 'X', 'J', 'V', 'S'];
-        const dayLettersEn = <String>['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-        final dayLetters = s.isEs ? dayLettersEs : dayLettersEn;
+        final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+        final cardBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
 
-        return StatefulBuilder(
-          builder: (sheetCtx, setModalState) {
-            final hh = selectedHour.toString().padLeft(2, '0');
-            final mm = selectedMinute.toString().padLeft(2, '0');
+        Future<void> openRepeatSheet(StateSetter setModalState) async {
+          const dayNamesEs = <String>[
+            'Domingo',
+            'Lunes',
+            'Martes',
+            'Miércoles',
+            'Jueves',
+            'Viernes',
+            'Sábado',
+          ];
+          const dayNamesEn = <String>[
+            'Sunday',
+            'Monday',
+            'Tuesday',
+            'Wednesday',
+            'Thursday',
+            'Friday',
+            'Saturday',
+          ];
+          final names = s.isEs ? dayNamesEs : dayNamesEn;
+          var tempMask = weekdaysMask;
 
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(sheetCtx).viewInsets.bottom,
-              ),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(24),
-                  ),
-                ),
-                padding: const EdgeInsets.fromLTRB(
-                  AppTokens.spaceLg,
-                  AppTokens.spaceMd,
-                  AppTokens.spaceLg,
-                  AppTokens.spaceXl,
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Center(
-                          child: Container(
-                            width: 40,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: p.dividerLine,
-                              borderRadius: BorderRadius.circular(4),
+          final pickedMask = await showModalBottomSheet<int>(
+            context: sheetCtx,
+            backgroundColor: cardBg,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+            ),
+            builder: (ctx) {
+              return StatefulBuilder(
+                builder: (ctx, setRepState) {
+                  return SafeArea(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Text(
+                            s.isEs ? 'Repetir' : 'Repeat',
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
                             ),
                           ),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-                        Text(
-                          existing != null
-                              ? (s.isEs ? 'Editar horario' : 'Edit Schedule')
-                              : (s.isEs ? 'Nuevo horario' : 'New Schedule'),
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-
-                        // Selector de hora local (Toque para reloj del sistema o ajuste rápido)
-                        Container(
-                          padding: const EdgeInsets.all(AppTokens.spaceMd),
-                          decoration: BoxDecoration(
-                            color: p.elevatedInput,
-                            borderRadius:
-                                BorderRadius.circular(AppTokens.radiusLg),
-                          ),
-                          child: Column(
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
                             children: <Widget>[
-                              InkWell(
-                                key: const Key('schedule_open_time_picker_btn'),
-                                borderRadius:
-                                    BorderRadius.circular(AppTokens.radiusMd),
-                                onTap: () async {
-                                  final picked = await showTimePicker(
-                                    context: sheetCtx,
-                                    initialTime: TimeOfDay(
-                                      hour: selectedHour,
-                                      minute: selectedMinute,
-                                    ),
-                                  );
-                                  if (picked != null) {
-                                    setModalState(() {
-                                      selectedHour = picked.hour;
-                                      selectedMinute = picked.minute;
-                                    });
-                                  }
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 6,
-                                    horizontal: 12,
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: <Widget>[
-                                      Icon(
-                                        Icons.schedule_rounded,
-                                        color: p.brandPrimary,
-                                        size: 24,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Text(
-                                        '$hh:$mm',
-                                        style: TextStyle(
-                                          fontSize: 36,
-                                          fontWeight: FontWeight.w800,
-                                          fontFamily: AppTokens.fontNumbers,
-                                          color: p.textPrimary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                              ChoiceChip(
+                                label: Text(
+                                  s.isEs ? 'Una sola vez' : 'Once',
                                 ),
+                                selected: tempMask == 0,
+                                onSelected: (_) =>
+                                    setRepState(() => tempMask = 0),
                               ),
-                              const SizedBox(height: 8),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceEvenly,
-                                children: <Widget>[
-                                  _CompactNumberStepper(
-                                    label: s.isEs ? 'Hora' : 'Hour',
-                                    value: selectedHour,
-                                    min: 0,
-                                    max: 23,
-                                    wrapAround: true,
-                                    decrementKey:
-                                        const Key('schedule_hour_dec_btn'),
-                                    incrementKey:
-                                        const Key('schedule_hour_inc_btn'),
-                                    onChanged: (v) =>
-                                        setModalState(() => selectedHour = v),
-                                  ),
-                                  _CompactNumberStepper(
-                                    label: s.isEs ? 'Minuto' : 'Minute',
-                                    value: selectedMinute,
-                                    min: 0,
-                                    max: 59,
-                                    step: 5,
-                                    wrapAround: true,
-                                    decrementKey:
-                                        const Key('schedule_min_dec_btn'),
-                                    incrementKey:
-                                        const Key('schedule_min_inc_btn'),
-                                    onChanged: (v) =>
-                                        setModalState(() => selectedMinute = v),
-                                  ),
-                                ],
+                              ChoiceChip(
+                                label: Text(
+                                  s.isEs ? 'Todos los días' : 'Everyday',
+                                ),
+                                selected: tempMask == 0x7F,
+                                onSelected: (_) =>
+                                    setRepState(() => tempMask = 0x7F),
+                              ),
+                              ChoiceChip(
+                                label: Text(
+                                  s.isEs ? 'Lun a Vie' : 'Weekdays',
+                                ),
+                                selected: tempMask == 0x3E,
+                                onSelected: (_) =>
+                                    setRepState(() => tempMask = 0x3E),
                               ),
                             ],
                           ),
-                        ),
-                        const SizedBox(height: AppTokens.spaceLg),
-
-                        // Repetición por días de la semana
-                        Text(
-                          s.isEs ? 'Repetir' : 'Repeat',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: <Widget>[
-                            ChoiceChip(
-                              label: Text(s.isEs ? 'Una sola vez' : 'Once'),
-                              selected: weekdaysMask == 0,
-                              onSelected: (_) =>
-                                  setModalState(() => weekdaysMask = 0),
-                            ),
-                            ChoiceChip(
-                              label:
-                                  Text(s.isEs ? 'Todos los días' : 'Every day'),
-                              selected: weekdaysMask == 0x7F,
-                              onSelected: (_) =>
-                                  setModalState(() => weekdaysMask = 0x7F),
-                            ),
-                            ChoiceChip(
-                              label: Text(s.isEs ? 'Lun a Vie' : 'Weekdays'),
-                              selected: weekdaysMask == 0x3E,
-                              onSelected: (_) =>
-                                  setModalState(() => weekdaysMask = 0x3E),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: List<Widget>.generate(7, (bit) {
-                            final active = (weekdaysMask & (1 << bit)) != 0;
-                            return InkWell(
-                              key: Key('schedule_weekday_$bit'),
-                              borderRadius: BorderRadius.circular(20),
-                              onTap: () => setModalState(() {
-                                weekdaysMask ^= (1 << bit);
+                          const SizedBox(height: 8),
+                          for (var bit = 0; bit < 7; bit++)
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(names[bit]),
+                              value: (tempMask & (1 << bit)) != 0,
+                              activeColor: const Color(0xFF3598FF),
+                              onChanged: (_) => setRepState(() {
+                                tempMask ^= (1 << bit);
                               }),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 180),
-                                width: 38,
-                                height: 38,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: active
-                                      ? p.brandPrimary
-                                      : p.elevatedInput,
-                                ),
-                                child: Text(
-                                  dayLetters[bit],
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: active
-                                        ? Colors.white
-                                        : p.textSecondary,
-                                  ),
-                                ),
-                              ),
-                            );
-                          }),
-                        ),
-                        const SizedBox(height: AppTokens.spaceLg),
-
-                        // Acción Encender / Apagar
-                        _SwitchActionSelector(
-                          isEs: s.isEs,
-                          turnOn: turnOn,
-                          onChanged: (v) => setModalState(() => turnOn = v),
-                        ),
-
-                        if (isMulti) ...<Widget>[
-                          const SizedBox(height: AppTokens.spaceLg),
-                          _ChannelTargetSelector(
-                            isEs: s.isEs,
-                            channelCount: channelCount,
-                            selectedChannel: targetChannel,
-                            onChanged: (ch) =>
-                                setModalState(() => targetChannel = ch),
+                            ),
+                          const SizedBox(height: 10),
+                          FilledButton(
+                            onPressed: () => Navigator.of(ctx).pop(tempMask),
+                            child: Text(s.isEs ? 'Aceptar' : 'OK'),
                           ),
                         ],
-                        const SizedBox(height: AppTokens.spaceXl),
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          );
+          if (pickedMask != null) {
+            setModalState(() => weekdaysMask = pickedMask);
+          }
+        }
 
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            key: const Key('schedule_save_btn'),
-                            onPressed: () {
-                              final id = existing?.id ??
-                                  'sch_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-                              final built = ScheduledTimer.fromLocalSchedule(
-                                id: id,
-                                enabled: true,
-                                channel: isMulti ? targetChannel : 1,
-                                localHour: selectedHour,
-                                localMinute: selectedMinute,
-                                localWeekdaysMask: weekdaysMask,
-                                turnOn: turnOn,
-                              );
-                              Navigator.of(sheetCtx).pop(built);
-                            },
-                            icon: const Icon(Icons.check_rounded),
-                            label: Text(
-                              s.isEs ? 'Guardar horario' : 'Save Schedule',
+        return StatefulBuilder(
+          builder: (sheetCtx, setModalState) {
+            return Container(
+              height: MediaQuery.of(sheetCtx).size.height * 0.92,
+              decoration: BoxDecoration(
+                color: canvasBg,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(20),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  // Clean white top header bar: `<-`, `Schedule`, `Save`
+                  Container(
+                    color: cardBg,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        IconButton(
+                          onPressed: () => Navigator.of(sheetCtx).pop(),
+                          icon: Icon(
+                            Icons.arrow_back_rounded,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            s.isEs ? 'Programación' : 'Schedule',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 17.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('schedule_save_btn'),
+                          onPressed: () {
+                            final id = existing?.id ??
+                                'sch_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+                            final built = ScheduledTimer.fromLocalSchedule(
+                              id: id,
+                              enabled: true,
+                              channel: isMulti ? targetChannel : 1,
+                              localHour: selectedHour,
+                              localMinute: selectedMinute,
+                              localWeekdaysMask: weekdaysMask,
+                              turnOn: turnOn,
+                            );
+                            Navigator.of(sheetCtx).pop((
+                              saved: built,
+                              deleted: false,
+                            ));
+                          },
+                          child: Text(
+                            s.isEs ? 'Guardar' : 'Save',
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w500,
+                              color: p.isDark
+                                  ? p.textPrimary
+                                  : const Color(0xFF1A1D21),
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          const SizedBox(height: 12),
+                          // 2-column vertical drum wheel picker (`07 h` | `00 min`)
+                          Container(
+                            color: cardBg,
+                            height: 220,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: _TimerDrumWheelColumn(
+                                    controller: hourWheelCtrl,
+                                    itemCount: 24,
+                                    selectedIndex: selectedHour,
+                                    labelBuilder: (idx) =>
+                                        '${idx.toString().padLeft(2, '0')} h',
+                                    onChanged: (idx) => setModalState(
+                                      () => selectedHour = idx,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _TimerDrumWheelColumn(
+                                    controller: minWheelCtrl,
+                                    itemCount: 60,
+                                    selectedIndex: selectedMinute,
+                                    labelBuilder: (idx) =>
+                                        '${idx.toString().padLeft(2, '0')} min',
+                                    onChanged: (idx) => setModalState(
+                                      () => selectedMinute = idx,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          // `Repeat` row card
+                          _TimerCleanRowCard(
+                            rowKey: const Key('schedule_repeat_row'),
+                            title: s.isEs ? 'Repetir' : 'Repeat',
+                            valueText: weekdaysMask == 0x7F
+                                ? (s.isEs ? 'Todos los días' : 'Everyday')
+                                : ScheduledTimer.formatWeekdaysMask(
+                                    weekdaysMask,
+                                    isEs: s.isEs,
+                                  ),
+                            onTap: () => openRepeatSheet(setModalState),
+                          ),
+                          const SizedBox(height: 12),
+                          // `Add action` row card
+                          _TimerCleanRowCard(
+                            rowKey: const Key('schedule_action_row'),
+                            title: s.isEs ? 'Acción' : 'Add action',
+                            valueText: turnOn ? 'ON' : 'OFF',
+                            onTap: () async {
+                              final picked = await _showOnOffActionSheet(
+                                sheetCtx,
+                                currentTurnOn: turnOn,
+                                isEs: s.isEs,
+                              );
+                              if (picked != null) {
+                                setModalState(() => turnOn = picked);
+                              }
+                            },
+                          ),
+                          if (isMulti) ...<Widget>[
+                            const SizedBox(height: 12),
+                            Container(
+                              color: cardBg,
+                              padding: const EdgeInsets.all(16),
+                              child: _ChannelTargetSelector(
+                                isEs: s.isEs,
+                                channelCount: channelCount,
+                                selectedChannel: targetChannel,
+                                onChanged: (ch) =>
+                                    setModalState(() => targetChannel = ch),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 180),
+                          // Bottom full-width white `Delete` card
+                          Material(
+                            color: cardBg,
+                            child: InkWell(
+                              key: const Key('schedule_delete_btn'),
+                              onTap: () => Navigator.of(sheetCtx).pop((
+                                saved: null,
+                                deleted: true,
+                              )),
+                              child: Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 16,
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  s.isEs ? 'Eliminar' : 'Delete',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w400,
+                                    color: p.statusDanger,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 24),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             );
           },
@@ -394,10 +430,24 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
       },
     );
 
-    if (result == null || !mounted) return;
+    hourWheelCtrl.dispose();
+    minWheelCtrl.dispose();
+
+    if (outcome == null || !mounted) return;
+    if (outcome.deleted) {
+      if (existing != null) {
+        final nextList = device.timers
+            .where((t) => t.id != existing.id)
+            .toList();
+        await _saveTimers(device, platformDev, nextList);
+      }
+      return;
+    }
+    final saved = outcome.saved;
+    if (saved == null) return;
     final nextList = existing != null
-        ? device.timers.map((t) => t.id == existing.id ? result : t).toList()
-        : <ScheduledTimer>[...device.timers, result];
+        ? device.timers.map((t) => t.id == existing.id ? saved : t).toList()
+        : <ScheduledTimer>[...device.timers, saved];
     await _saveTimers(device, platformDev, nextList, notifySaved: true);
   }
 
@@ -646,206 +696,195 @@ class _SwitchCountdownScreenState extends State<SwitchCountdownScreen> {
     final nowEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     final initialRem = existing != null && existing.targetEpochSec > nowEpoch
         ? existing.targetEpochSec - nowEpoch
-        : 15 * 60;
+        : 30 * 60;
 
-    var hours = initialRem ~/ 3600;
-    var minutes = (initialRem % 3600) ~/ 60;
-    var seconds = initialRem % 60;
-    var turnOn = existing?.targetSwitchOn ?? false;
+    var hours = (initialRem ~/ 3600).clamp(0, 23);
+    var minutes = ((initialRem % 3600) ~/ 60).clamp(0, 59);
+    if (hours == 0 && minutes == 0) {
+      minutes = 30;
+    }
+    var turnOn = existing?.targetSwitchOn ?? true;
     var targetChannel = existing?.channel ?? (isMulti ? 0 : 1);
 
-    const presetsSec = <({String es, String en, int sec})>[
-      (es: '1 min', en: '1 min', sec: 60),
-      (es: '5 min', en: '5 min', sec: 5 * 60),
-      (es: '15 min', en: '15 min', sec: 15 * 60),
-      (es: '30 min', en: '30 min', sec: 30 * 60),
-      (es: '1 h', en: '1 h', sec: 3600),
-      (es: '2 h', en: '2 h', sec: 2 * 3600),
-    ];
+    final hourWheelCtrl = FixedExtentScrollController(initialItem: hours);
+    final minWheelCtrl = FixedExtentScrollController(initialItem: minutes);
 
     final result = await showModalBottomSheet<ScheduledTimer>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         final p = sheetCtx.palette;
         final s = UiPreferencesScope.of(sheetCtx).strings;
+        final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+        final cardBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
 
         return StatefulBuilder(
           builder: (sheetCtx, setModalState) {
-            final totalSec = hours * 3600 + minutes * 60 + seconds;
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(sheetCtx).viewInsets.bottom,
+            final totalSec = hours * 3600 + minutes * 60;
+            return Container(
+              height: MediaQuery.of(sheetCtx).size.height * 0.92,
+              decoration: BoxDecoration(
+                color: canvasBg,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(20),
+                ),
               ),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(24),
-                  ),
-                ),
-                padding: const EdgeInsets.fromLTRB(
-                  AppTokens.spaceLg,
-                  AppTokens.spaceMd,
-                  AppTokens.spaceLg,
-                  AppTokens.spaceXl,
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  // Clean white top header bar: `<-`, `Timer`, `Save`
+                  Container(
+                    color: cardBg,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    child: Row(
                       children: <Widget>[
-                        Center(
-                          child: Container(
-                            width: 40,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: p.dividerLine,
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-                        Text(
-                          existing != null
-                              ? (s.isEs
-                                  ? 'Editar temporizador'
-                                  : 'Edit Countdown')
-                              : (s.isEs
-                                  ? 'Nuevo temporizador'
-                                  : 'New Countdown'),
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
+                        IconButton(
+                          onPressed: () => Navigator.of(sheetCtx).pop(),
+                          icon: Icon(
+                            Icons.arrow_back_rounded,
                             color: p.textPrimary,
                           ),
                         ),
-                        const SizedBox(height: AppTokens.spaceMd),
-
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: presetsSec.map((pr) {
-                            final selected = totalSec == pr.sec;
-                            return ChoiceChip(
-                              key: Key('countdown_preset_${pr.sec}'),
-                              label: Text(s.isEs ? pr.es : pr.en),
-                              selected: selected,
-                              onSelected: (_) => setModalState(() {
-                                hours = pr.sec ~/ 3600;
-                                minutes = (pr.sec % 3600) ~/ 60;
-                                seconds = 0;
-                              }),
-                            );
-                          }).toList(),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-
-                        Container(
-                          padding: const EdgeInsets.all(AppTokens.spaceMd),
-                          decoration: BoxDecoration(
-                            color: p.elevatedInput,
-                            borderRadius:
-                                BorderRadius.circular(AppTokens.radiusLg),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                            children: <Widget>[
-                              _CompactNumberStepper(
-                                label: s.isEs ? 'Horas' : 'Hours',
-                                value: hours,
-                                min: 0,
-                                max: 48,
-                                onChanged: (v) =>
-                                    setModalState(() => hours = v),
-                              ),
-                              _CompactNumberStepper(
-                                label: s.isEs ? 'Minutos' : 'Minutes',
-                                value: minutes,
-                                min: 0,
-                                max: 59,
-                                wrapAround: true,
-                                onChanged: (v) =>
-                                    setModalState(() => minutes = v),
-                              ),
-                              _CompactNumberStepper(
-                                label: s.isEs ? 'Segundos' : 'Seconds',
-                                value: seconds,
-                                min: 0,
-                                max: 59,
-                                step: 5,
-                                wrapAround: true,
-                                onChanged: (v) =>
-                                    setModalState(() => seconds = v),
-                              ),
-                            ],
+                        Expanded(
+                          child: Text(
+                            s.isEs ? 'Temporizador' : 'Timer',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 17.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
+                            ),
                           ),
                         ),
-                        const SizedBox(height: AppTokens.spaceLg),
-
-                        _SwitchActionSelector(
-                          isEs: s.isEs,
-                          turnOn: turnOn,
-                          onChanged: (v) => setModalState(() => turnOn = v),
-                        ),
-
-                        if (isMulti) ...<Widget>[
-                          const SizedBox(height: AppTokens.spaceLg),
-                          _ChannelTargetSelector(
-                            isEs: s.isEs,
-                            channelCount: channelCount,
-                            selectedChannel: targetChannel,
-                            onChanged: (ch) =>
-                                setModalState(() => targetChannel = ch),
-                          ),
-                        ],
-                        const SizedBox(height: AppTokens.spaceXl),
-
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            key: const Key('countdown_save_btn'),
-                            onPressed: totalSec < 5
-                                ? null
-                                : () {
-                                    final id = existing?.id ??
-                                        'cd_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-                                    final targetAt = (DateTime.now()
-                                                .toUtc()
-                                                .millisecondsSinceEpoch ~/
-                                            1000) +
-                                        totalSec;
-                                    Navigator.of(sheetCtx).pop(
-                                      ScheduledTimer.countdown(
-                                        id: id,
-                                        enabled: true,
-                                        channel: isMulti ? targetChannel : 1,
-                                        targetEpochSec: targetAt,
-                                        turnOn: turnOn,
-                                      ),
-                                    );
-                                  },
-                            icon: const Icon(Icons.timer_outlined),
-                            label: Text(
-                              s.isEs
-                                  ? 'Iniciar temporizador'
-                                  : 'Start Countdown',
+                        TextButton(
+                          key: const Key('countdown_save_btn'),
+                          onPressed: totalSec < 60
+                              ? null
+                              : () {
+                                  final id = existing?.id ??
+                                      'cd_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+                                  final targetAt =
+                                      (DateTime.now()
+                                                  .toUtc()
+                                                  .millisecondsSinceEpoch ~/
+                                              1000) +
+                                          totalSec;
+                                  Navigator.of(sheetCtx).pop(
+                                    ScheduledTimer.countdown(
+                                      id: id,
+                                      enabled: true,
+                                      channel: isMulti ? targetChannel : 1,
+                                      targetEpochSec: targetAt,
+                                      turnOn: turnOn,
+                                    ),
+                                  );
+                                },
+                          child: Text(
+                            s.isEs ? 'Guardar' : 'Save',
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w500,
+                              color: totalSec < 60
+                                  ? p.textHint
+                                  : (p.isDark
+                                        ? p.textPrimary
+                                        : const Color(0xFF1A1D21)),
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          const SizedBox(height: 12),
+                          // 2-column vertical drum wheel picker (`00 h` | `30 Minute`)
+                          Container(
+                            color: cardBg,
+                            height: 220,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: _TimerDrumWheelColumn(
+                                    controller: hourWheelCtrl,
+                                    itemCount: 24,
+                                    selectedIndex: hours,
+                                    labelBuilder: (idx) =>
+                                        '${idx.toString().padLeft(2, '0')} h',
+                                    onChanged: (idx) =>
+                                        setModalState(() => hours = idx),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _TimerDrumWheelColumn(
+                                    controller: minWheelCtrl,
+                                    itemCount: 60,
+                                    selectedIndex: minutes,
+                                    labelBuilder: (idx) => s.isEs
+                                        ? '${idx.toString().padLeft(2, '0')} min'
+                                        : '${idx.toString().padLeft(2, '0')} Minute',
+                                    onChanged: (idx) =>
+                                        setModalState(() => minutes = idx),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          // `Add action` row card
+                          _TimerCleanRowCard(
+                            rowKey: const Key('countdown_action_row'),
+                            title: s.isEs ? 'Acción' : 'Add action',
+                            valueText: turnOn ? 'ON' : 'OFF',
+                            onTap: () async {
+                              final picked = await _showOnOffActionSheet(
+                                sheetCtx,
+                                currentTurnOn: turnOn,
+                                isEs: s.isEs,
+                              );
+                              if (picked != null) {
+                                setModalState(() => turnOn = picked);
+                              }
+                            },
+                          ),
+                          if (isMulti) ...<Widget>[
+                            const SizedBox(height: 12),
+                            Container(
+                              color: cardBg,
+                              padding: const EdgeInsets.all(16),
+                              child: _ChannelTargetSelector(
+                                isEs: s.isEs,
+                                channelCount: channelCount,
+                                selectedChannel: targetChannel,
+                                onChanged: (ch) =>
+                                    setModalState(() => targetChannel = ch),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             );
           },
         );
       },
     );
+
+    hourWheelCtrl.dispose();
+    minWheelCtrl.dispose();
 
     if (result == null || !mounted) return;
     final nextList = existing != null
@@ -1095,186 +1134,363 @@ class _SwitchLoopTimerScreenState extends State<SwitchLoopTimerScreen> {
         (platformDev?.channelCount ?? device.channelCount).clamp(1, 16);
     final isMulti = channelCount > 1;
     final initialOn = existing?.cycleOnDurationSec ?? 30 * 60;
-    final initialOff = existing?.cycleOffDurationSec ?? 15 * 60;
+    final initialOff = existing?.cycleOffDurationSec ?? 30 * 60;
 
-    var onMin = initialOn ~/ 60;
-    var onSec = initialOn % 60;
-    var offMin = initialOff ~/ 60;
-    var offSec = initialOff % 60;
+    var repeatHours = (initialOn ~/ 3600).clamp(0, 23);
+    var repeatMinutes = ((initialOn % 3600) ~/ 60).clamp(0, 59);
+    if (repeatHours == 0 && repeatMinutes == 0) {
+      repeatMinutes = 30;
+    }
+    var offDurationSec = initialOff >= 60 ? initialOff : 30 * 60;
     var startOn = existing?.startSwitchOn ?? true;
+    var enabledFlag = existing?.enabled ?? true;
+    var loopMethod = 'Repeat';
+    var startDateTime = existing != null && existing.cycleStartEpochSec > 1000000000
+        ? DateTime.fromMillisecondsSinceEpoch(
+            existing.cycleStartEpochSec * 1000,
+            isUtc: true,
+          ).toLocal()
+        : DateTime.now();
     var targetChannel = existing?.channel ?? (isMulti ? 0 : 1);
+
+    String formatStartDateTime(DateTime dt) {
+      final y = dt.year.toString().padLeft(4, '0');
+      final m = dt.month.toString().padLeft(2, '0');
+      final d = dt.day.toString().padLeft(2, '0');
+      final hh = dt.hour.toString().padLeft(2, '0');
+      final mm = dt.minute.toString().padLeft(2, '0');
+      return '$y-$m-$d $hh:$mm';
+    }
+
+    String formatRepeatInterval(int h, int m, {required bool isEs}) {
+      return isEs ? '${h}h ${m}min' : '${h}h${m}Minute';
+    }
 
     final result = await showModalBottomSheet<ScheduledTimer>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         final p = sheetCtx.palette;
         final s = UiPreferencesScope.of(sheetCtx).strings;
+        final canvasBg = p.isDark ? p.pageBg : const Color(0xFFF4F5F7);
+        final cardBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+
+        Future<void> pickRepeatDuration(StateSetter setModalState) async {
+          var tempH = repeatHours;
+          var tempM = repeatMinutes;
+          final hCtrl = FixedExtentScrollController(initialItem: tempH);
+          final mCtrl = FixedExtentScrollController(initialItem: tempM);
+          final picked = await showModalBottomSheet<({int h, int m})>(
+            context: sheetCtx,
+            backgroundColor: cardBg,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+            ),
+            builder: (ctx) {
+              return StatefulBuilder(
+                builder: (ctx, setSheetState) {
+                  return SafeArea(
+                    child: SizedBox(
+                      height: 290,
+                      child: Column(
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: <Widget>[
+                                TextButton(
+                                  onPressed: () => Navigator.of(ctx).pop(),
+                                  child: Text(s.cancel),
+                                ),
+                                Text(
+                                  s.isEs ? 'Repetir cada' : 'Repeat Interval',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => Navigator.of(ctx).pop((
+                                    h: tempH,
+                                    m: (tempH == 0 && tempM == 0) ? 1 : tempM,
+                                  )),
+                                  child: Text(
+                                    s.isEs ? 'Aceptar' : 'OK',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF3598FF),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Divider(height: 1),
+                          Expanded(
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: _TimerDrumWheelColumn(
+                                    controller: hCtrl,
+                                    itemCount: 24,
+                                    selectedIndex: tempH,
+                                    labelBuilder: (idx) =>
+                                        '${idx.toString().padLeft(2, '0')} h',
+                                    onChanged: (idx) =>
+                                        setSheetState(() => tempH = idx),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _TimerDrumWheelColumn(
+                                    controller: mCtrl,
+                                    itemCount: 60,
+                                    selectedIndex: tempM,
+                                    labelBuilder: (idx) => s.isEs
+                                        ? '${idx.toString().padLeft(2, '0')} min'
+                                        : '${idx.toString().padLeft(2, '0')} Minute',
+                                    onChanged: (idx) =>
+                                        setSheetState(() => tempM = idx),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          );
+          hCtrl.dispose();
+          mCtrl.dispose();
+          if (picked != null) {
+            setModalState(() {
+              repeatHours = picked.h;
+              repeatMinutes = picked.m;
+              offDurationSec =
+                  (repeatHours * 3600 + repeatMinutes * 60).clamp(60, 86400);
+            });
+          }
+        }
 
         return StatefulBuilder(
           builder: (sheetCtx, setModalState) {
-            final totalOn = onMin * 60 + onSec;
-            final totalOff = offMin * 60 + offSec;
+            final totalOn =
+                (repeatHours * 3600 + repeatMinutes * 60).clamp(60, 86400);
+            final totalOff = offDurationSec.clamp(60, 86400);
 
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(sheetCtx).viewInsets.bottom,
+            return Container(
+              height: MediaQuery.of(sheetCtx).size.height * 0.92,
+              decoration: BoxDecoration(
+                color: canvasBg,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(20),
+                ),
               ),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(24),
-                  ),
-                ),
-                padding: const EdgeInsets.fromLTRB(
-                  AppTokens.spaceLg,
-                  AppTokens.spaceMd,
-                  AppTokens.spaceLg,
-                  AppTokens.spaceXl,
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  // Clean white top header bar: `<-`, `Loop Timer`, `Save`
+                  Container(
+                    color: cardBg,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    child: Row(
                       children: <Widget>[
-                        Center(
-                          child: Container(
-                            width: 40,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: p.dividerLine,
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-                        Text(
-                          existing != null
-                              ? (s.isEs ? 'Editar ciclo' : 'Edit Loop Timer')
-                              : (s.isEs
-                                  ? 'Configurar ciclo continuo'
-                                  : 'New Loop Timer'),
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
+                        IconButton(
+                          onPressed: () => Navigator.of(sheetCtx).pop(),
+                          icon: Icon(
+                            Icons.arrow_back_rounded,
                             color: p.textPrimary,
                           ),
                         ),
-                        const SizedBox(height: AppTokens.spaceMd),
-
-                        // Duración encendido
-                        _LoopPhaseBox(
-                          title: s.isEs
-                              ? 'Duración encendido'
-                              : 'ON Duration',
-                          minutes: onMin,
-                          seconds: onSec,
-                          isEs: s.isEs,
-                          onMinutesChanged: (v) =>
-                              setModalState(() => onMin = v),
-                          onSecondsChanged: (v) =>
-                              setModalState(() => onSec = v),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-
-                        // Duración apagado
-                        _LoopPhaseBox(
-                          title: s.isEs
-                              ? 'Duración apagado'
-                              : 'OFF Duration',
-                          minutes: offMin,
-                          seconds: offSec,
-                          isEs: s.isEs,
-                          onMinutesChanged: (v) =>
-                              setModalState(() => offMin = v),
-                          onSecondsChanged: (v) =>
-                              setModalState(() => offSec = v),
-                        ),
-                        const SizedBox(height: AppTokens.spaceLg),
-
-                        Text(
-                          s.isEs
-                              ? 'Estado inicial al activar el ciclo'
-                              : 'Initial cycle state',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: p.textSecondary,
+                        Expanded(
+                          child: Text(
+                            s.isEs ? 'Ciclo' : 'Loop Timer',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 17.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
+                            ),
                           ),
                         ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: ChoiceChip(
-                                label: Text(
-                                  s.isEs ? 'Iniciar encendido' : 'Start ON',
-                                ),
-                                selected: startOn,
-                                onSelected: (_) =>
-                                    setModalState(() => startOn = true),
+                        TextButton(
+                          key: const Key('loop_save_btn'),
+                          onPressed: () {
+                            final id = existing?.id ??
+                                'loop_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+                            Navigator.of(sheetCtx).pop(
+                              ScheduledTimer.loop(
+                                id: id,
+                                enabled: enabledFlag,
+                                channel: isMulti ? targetChannel : 1,
+                                onDurationSec: totalOn,
+                                offDurationSec: totalOff,
+                                startEpochSec: startDateTime
+                                        .toUtc()
+                                        .millisecondsSinceEpoch ~/
+                                    1000,
+                                startOn: startOn,
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: ChoiceChip(
-                                label: Text(
-                                  s.isEs ? 'Iniciar apagado' : 'Start OFF',
-                                ),
-                                selected: !startOn,
-                                onSelected: (_) =>
-                                    setModalState(() => startOn = false),
-                              ),
-                            ),
-                          ],
-                        ),
-
-                        if (isMulti) ...<Widget>[
-                          const SizedBox(height: AppTokens.spaceLg),
-                          _ChannelTargetSelector(
-                            isEs: s.isEs,
-                            channelCount: channelCount,
-                            selectedChannel: targetChannel,
-                            onChanged: (ch) =>
-                                setModalState(() => targetChannel = ch),
-                          ),
-                        ],
-                        const SizedBox(height: AppTokens.spaceXl),
-
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            key: const Key('loop_save_btn'),
-                            onPressed: (totalOn < 1 || totalOff < 1)
-                                ? null
-                                : () {
-                                    final id = existing?.id ??
-                                        'loop_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
-                                    Navigator.of(sheetCtx).pop(
-                                      ScheduledTimer.loop(
-                                        id: id,
-                                        enabled: true,
-                                        channel: isMulti ? targetChannel : 1,
-                                        onDurationSec: totalOn,
-                                        offDurationSec: totalOff,
-                                        startOn: startOn,
-                                      ),
-                                    );
-                                  },
-                            icon: const Icon(Icons.sync_rounded),
-                            label: Text(
-                              s.isEs ? 'Guardar ciclo' : 'Save Loop Timer',
+                            );
+                          },
+                          child: Text(
+                            s.isEs ? 'Guardar' : 'Save',
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w500,
+                              color: p.isDark
+                                  ? p.textPrimary
+                                  : const Color(0xFF1A1D21),
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          const SizedBox(height: 12),
+                          // Row 1: `Loop method` -> `Repeat >`
+                          _TimerCleanRowCard(
+                            rowKey: const Key('loop_method_row'),
+                            title: s.isEs ? 'Método de ciclo' : 'Loop method',
+                            valueText: loopMethod == 'Repeat'
+                                ? (s.isEs ? 'Repetir' : 'Repeat')
+                                : (s.isEs ? 'Alternar' : 'Alternate'),
+                            onTap: () => setModalState(() {
+                              loopMethod = loopMethod == 'Repeat'
+                                  ? 'Alternate'
+                                  : 'Repeat';
+                            }),
+                          ),
+                          const SizedBox(height: 12),
+                          // Row 2: `Start Time` -> `2026-11-07 04:14 >`
+                          _TimerCleanRowCard(
+                            rowKey: const Key('loop_start_time_row'),
+                            title: s.isEs ? 'Hora de inicio' : 'Start Time',
+                            valueText: formatStartDateTime(startDateTime),
+                            onTap: () async {
+                              final pickedTime = await showTimePicker(
+                                context: sheetCtx,
+                                initialTime: TimeOfDay.fromDateTime(
+                                  startDateTime,
+                                ),
+                              );
+                              if (pickedTime != null) {
+                                setModalState(() {
+                                  startDateTime = DateTime(
+                                    startDateTime.year,
+                                    startDateTime.month,
+                                    startDateTime.day,
+                                    pickedTime.hour,
+                                    pickedTime.minute,
+                                  );
+                                });
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          // Row 3: `Repeat` -> `0h30Minute >`
+                          _TimerCleanRowCard(
+                            rowKey: const Key('loop_repeat_duration_row'),
+                            title: s.isEs ? 'Repetir' : 'Repeat',
+                            valueText: formatRepeatInterval(
+                              repeatHours,
+                              repeatMinutes,
+                              isEs: s.isEs,
+                            ),
+                            onTap: () => pickRepeatDuration(setModalState),
+                          ),
+                          const SizedBox(height: 12),
+                          // Row 4: `Add action` -> `ON >`
+                          _TimerCleanRowCard(
+                            rowKey: const Key('loop_action_row'),
+                            title: s.isEs ? 'Acción' : 'Add action',
+                            valueText: startOn ? 'ON' : 'OFF',
+                            onTap: () async {
+                              final picked = await _showOnOffActionSheet(
+                                sheetCtx,
+                                currentTurnOn: startOn,
+                                isEs: s.isEs,
+                              );
+                              if (picked != null) {
+                                setModalState(() => startOn = picked);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          // Row 5: `Enable` -> toggle switch
+                          Container(
+                            color: cardBg,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 9,
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    s.isEs ? 'Habilitar' : 'Enable',
+                                    style: TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w400,
+                                      color: p.isDark
+                                          ? p.textPrimary
+                                          : const Color(0xFF1A1D21),
+                                    ),
+                                  ),
+                                ),
+                                Switch(
+                                  key: const Key('loop_enable_switch'),
+                                  value: enabledFlag,
+                                  onChanged: (val) =>
+                                      setModalState(() => enabledFlag = val),
+                                  activeThumbColor: const Color(0xFF1E90FF),
+                                  activeTrackColor: const Color(0xFFB6DCFF),
+                                  inactiveThumbColor: Colors.white,
+                                  inactiveTrackColor: p.isDark
+                                      ? const Color(0xFF3E4552)
+                                      : const Color(0xFFE2E5EA),
+                                  trackOutlineColor: WidgetStateProperty.all(
+                                    Colors.transparent,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (isMulti) ...<Widget>[
+                            const SizedBox(height: 12),
+                            Container(
+                              color: cardBg,
+                              padding: const EdgeInsets.all(16),
+                              child: _ChannelTargetSelector(
+                                isEs: s.isEs,
+                                channelCount: channelCount,
+                                selectedChannel: targetChannel,
+                                onChanged: (ch) =>
+                                    setModalState(() => targetChannel = ch),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             );
           },
@@ -1725,138 +1941,167 @@ class _TimerEntryCard extends StatelessWidget {
   }
 }
 
-class _CompactNumberStepper extends StatelessWidget {
-  const _CompactNumberStepper({
-    required this.label,
-    required this.value,
-    required this.min,
-    required this.max,
+Future<bool?> _showOnOffActionSheet(
+  BuildContext context, {
+  required bool currentTurnOn,
+  required bool isEs,
+}) {
+  final p = context.palette;
+  return showModalBottomSheet<bool>(
+    context: context,
+    backgroundColor: p.isDark ? p.cardSurface : const Color(0xFFFFFFFF),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+    ),
+    builder: (ctx) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+                child: Text(
+                  isEs ? 'Acción' : 'Add action',
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.textPrimary,
+                  ),
+                ),
+              ),
+              ListTile(
+                key: const Key('timer_action_on_chip'),
+                title: Text(isEs ? 'ON (Encender)' : 'ON'),
+                trailing: currentTurnOn
+                    ? const Icon(
+                        Icons.check_rounded,
+                        color: Color(0xFF3598FF),
+                      )
+                    : null,
+                onTap: () => Navigator.of(ctx).pop(true),
+              ),
+              ListTile(
+                key: const Key('timer_action_off_chip'),
+                title: Text(isEs ? 'OFF (Apagar)' : 'OFF'),
+                trailing: !currentTurnOn
+                    ? const Icon(
+                        Icons.check_rounded,
+                        color: Color(0xFF3598FF),
+                      )
+                    : null,
+                onTap: () => Navigator.of(ctx).pop(false),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _TimerDrumWheelColumn extends StatelessWidget {
+  const _TimerDrumWheelColumn({
+    required this.controller,
+    required this.itemCount,
+    required this.selectedIndex,
+    required this.labelBuilder,
     required this.onChanged,
-    this.step = 1,
-    this.wrapAround = false,
-    this.decrementKey,
-    this.incrementKey,
   });
 
-  final String label;
-  final int value;
-  final int min;
-  final int max;
-  final int step;
-  final bool wrapAround;
-  final Key? decrementKey;
-  final Key? incrementKey;
+  final FixedExtentScrollController controller;
+  final int itemCount;
+  final int selectedIndex;
+  final String Function(int index) labelBuilder;
   final ValueChanged<int> onChanged;
-
-  void _change(int delta) {
-    final next = value + delta;
-    if (wrapAround) {
-      final span = (max - min) + 1;
-      final wrapped = min + (((next - min) % span) + span) % span;
-      onChanged(wrapped);
-    } else {
-      onChanged(next.clamp(min, max));
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            color: p.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            IconButton.filledTonal(
-              key: decrementKey,
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _change(-step),
-              icon: const Icon(Icons.remove_rounded, size: 16),
-            ),
-            SizedBox(
-              width: 36,
-              child: Text(
-                value.toString().padLeft(2, '0'),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  fontFamily: AppTokens.fontNumbers,
-                  color: p.textPrimary,
-                ),
+    return ListWheelScrollView.useDelegate(
+      controller: controller,
+      itemExtent: 40,
+      perspective: 0.003,
+      diameterRatio: 1.5,
+      physics: const FixedExtentScrollPhysics(),
+      onSelectedItemChanged: onChanged,
+      childDelegate: ListWheelChildBuilderDelegate(
+        childCount: itemCount,
+        builder: (ctx, idx) {
+          final isSelected = idx == selectedIndex;
+          return Center(
+            child: Text(
+              labelBuilder(idx),
+              style: TextStyle(
+                fontSize: isSelected ? 17.5 : 15.5,
+                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                color: isSelected
+                    ? (p.isDark ? p.textPrimary : const Color(0xFF1A1D21))
+                    : (p.isDark ? p.textHint : const Color(0xFFA0A6AE)),
               ),
             ),
-            IconButton.filledTonal(
-              key: incrementKey,
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _change(step),
-              icon: const Icon(Icons.add_rounded, size: 16),
-            ),
-          ],
-        ),
-      ],
+          );
+        },
+      ),
     );
   }
 }
 
-class _SwitchActionSelector extends StatelessWidget {
-  const _SwitchActionSelector({
-    required this.isEs,
-    required this.turnOn,
-    required this.onChanged,
+class _TimerCleanRowCard extends StatelessWidget {
+  const _TimerCleanRowCard({
+    required this.title,
+    required this.valueText,
+    required this.onTap,
+    this.rowKey,
   });
 
-  final bool isEs;
-  final bool turnOn;
-  final ValueChanged<bool> onChanged;
+  final Key? rowKey;
+  final String title;
+  final String valueText;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          isEs ? 'Acción en el interruptor' : 'Switch Action',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            color: p.textSecondary,
+    final cardBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+    return Material(
+      color: cardBg,
+      child: InkWell(
+        key: rowKey,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w400,
+                    color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+                  ),
+                ),
+              ),
+              Text(
+                valueText,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w400,
+                  color: p.isDark ? p.textSecondary : const Color(0xFF8C9198),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: p.isDark ? p.textHint : const Color(0xFFC4C8CE),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 8),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: ChoiceChip(
-                key: const Key('timer_action_on_chip'),
-                label: Text(isEs ? 'Encender' : 'Turn ON'),
-                selected: turnOn,
-                onSelected: (_) => onChanged(true),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: ChoiceChip(
-                key: const Key('timer_action_off_chip'),
-                label: Text(isEs ? 'Apagar' : 'Turn OFF'),
-                selected: !turnOn,
-                onSelected: (_) => onChanged(false),
-              ),
-            ),
-          ],
-        ),
-      ],
+      ),
     );
   }
 }
@@ -1907,72 +2152,6 @@ class _ChannelTargetSelector extends StatelessWidget {
           ],
         ),
       ],
-    );
-  }
-}
-
-class _LoopPhaseBox extends StatelessWidget {
-  const _LoopPhaseBox({
-    required this.title,
-    required this.minutes,
-    required this.seconds,
-    required this.isEs,
-    required this.onMinutesChanged,
-    required this.onSecondsChanged,
-  });
-
-  final String title;
-  final int minutes;
-  final int seconds;
-  final bool isEs;
-  final ValueChanged<int> onMinutesChanged;
-  final ValueChanged<int> onSecondsChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Container(
-      padding: const EdgeInsets.all(AppTokens.spaceMd),
-      decoration: BoxDecoration(
-        color: p.elevatedInput,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: p.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: <Widget>[
-              _CompactNumberStepper(
-                label: isEs ? 'Minutos' : 'Minutes',
-                value: minutes,
-                min: 0,
-                max: 720,
-                step: 1,
-                onChanged: onMinutesChanged,
-              ),
-              _CompactNumberStepper(
-                label: isEs ? 'Segundos' : 'Seconds',
-                value: seconds,
-                min: 0,
-                max: 59,
-                step: 5,
-                wrapAround: true,
-                onChanged: onSecondsChanged,
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }
