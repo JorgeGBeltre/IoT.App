@@ -228,87 +228,31 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
-  Future<void> _showAssignLocationDialog(
+  Future<void> _openAssignLocationScreen(
     BuildContext context,
     SwitchDevice device,
     PlatformDevice? platformDev,
   ) async {
-    final p = context.palette;
-    final s = UiPreferencesScope.of(context).strings;
-    final customCtrl = TextEditingController(text: device.room);
-    var selectedRoom = device.room;
     final rooms = _availableRooms();
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: p.cardSurface,
-          title: Text(s.isEs ? 'Asignar ubicación' : 'Assign Location'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: rooms.map((r) {
-                    return ChoiceChip(
-                      label: Text(r),
-                      selected: selectedRoom == r,
-                      onSelected: (_) {
-                        setDialogState(() {
-                          selectedRoom = r;
-                          customCtrl.text = r;
-                        });
-                      },
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: AppTokens.spaceMd),
-                TextField(
-                  key: const Key('device_settings_location_input'),
-                  controller: customCtrl,
-                  onChanged: (v) =>
-                      setDialogState(() => selectedRoom = v.trim()),
-                  decoration: InputDecoration(
-                    labelText: s.isEs
-                        ? 'Ubicación personalizada (ej. Sala, Cocina)'
-                        : 'Custom location (e.g. Living Room)',
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(s.cancel),
-            ),
-            FilledButton(
-              key: const Key('device_settings_save_location_btn'),
-              onPressed: () async {
-                final cleanRoom = customCtrl.text.trim();
-                Navigator.of(ctx).pop();
-                if (platformDev != null &&
-                    widget.platformFleetController != null) {
-                  await widget.platformFleetController!
-                      .updateDevicePreferences(
-                    platformDev,
-                    room: cleanRoom,
-                  );
-                } else if (widget.fleetController != null) {
-                  await widget.fleetController!.renameAndAssignRoom(
-                    device,
-                    name: device.name,
-                    room: cleanRoom,
-                  );
-                }
-              },
-              child: Text(s.isEs ? 'Guardar' : 'Save'),
-            ),
-          ],
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AssignLocationScreen(
+          initialRoom: device.room,
+          availableRooms: rooms,
+          onSave: (cleanRoom) async {
+            if (platformDev != null && widget.platformFleetController != null) {
+              await widget.platformFleetController!.updateDevicePreferences(
+                platformDev,
+                room: cleanRoom,
+              );
+            } else if (widget.fleetController != null) {
+              await widget.fleetController!.renameAndAssignRoom(
+                device,
+                name: device.name,
+                room: cleanRoom,
+              );
+            }
+          },
         ),
       ),
     );
@@ -636,8 +580,8 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
                           s.isEs ? 'Asignar ubicación' : 'Assign Location',
                       trailingText: device.room.isNotEmpty
                           ? device.room
-                          : (s.isEs ? 'Sin asignar' : 'Unassigned'),
-                      onTap: () => _showAssignLocationDialog(
+                          : (s.isEs ? 'Mi hogar' : 'My Home'),
+                      onTap: () => _openAssignLocationScreen(
                         context,
                         device,
                         platformDev,
@@ -3889,6 +3833,324 @@ class _SettingsGroupCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppTokens.radiusLg),
         clipBehavior: Clip.antiAlias,
         child: Column(children: children),
+      ),
+    );
+  }
+}
+
+/// Dedicated full-screen Assign Location view (`Assign Location` / `Asignar ubicación`)
+/// with a top home selector card (`My Home >`) and grouped room list (`Livingroom`,
+/// `Bedroom`, `Other`, plus account rooms) separated by hairline dividers.
+class AssignLocationScreen extends StatefulWidget {
+  const AssignLocationScreen({
+    super.key,
+    required this.initialRoom,
+    required this.availableRooms,
+    required this.onSave,
+  });
+
+  final String initialRoom;
+  final List<String> availableRooms;
+  final Future<void> Function(String room) onSave;
+
+  @override
+  State<AssignLocationScreen> createState() => _AssignLocationScreenState();
+}
+
+class _AssignLocationScreenState extends State<AssignLocationScreen> {
+  late String _selectedHome;
+  late String _selectedRoom;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedHome = '';
+    _selectedRoom = widget.initialRoom.trim();
+  }
+
+  List<String> _buildRoomList(bool isEs) {
+    final canonical = isEs
+        ? <String>['Sala', 'Dormitorio', 'Otro']
+        : <String>['Livingroom', 'Bedroom', 'Other'];
+    final merged = <String>[...canonical];
+    for (final raw in widget.availableRooms) {
+      final r = raw.trim();
+      if (r.isEmpty) continue;
+      final lower = r.toLowerCase();
+      if (lower == 'todos' ||
+          lower == 'all' ||
+          lower == 'mi hogar' ||
+          lower == 'my home') {
+        continue;
+      }
+      final alreadyPresent =
+          merged.any((existing) => existing.toLowerCase() == lower);
+      if (!alreadyPresent) {
+        merged.add(r);
+      }
+    }
+    if (_selectedRoom.isNotEmpty &&
+        _selectedRoom.toLowerCase() != 'mi hogar' &&
+        _selectedRoom.toLowerCase() != 'my home' &&
+        !merged.any(
+          (existing) => existing.toLowerCase() == _selectedRoom.toLowerCase(),
+        )) {
+      merged.add(_selectedRoom);
+    }
+    return merged;
+  }
+
+  Future<void> _pickHomeOrCustomLocation(BuildContext context, bool isEs) async {
+    final p = context.palette;
+    final homes = isEs
+        ? <String>['Mi hogar', 'Oficina', 'Casa de campo']
+        : <String>['My Home', 'Office', 'Vacation Home'];
+    final currentHome = _selectedHome.isNotEmpty
+        ? _selectedHome
+        : (isEs ? 'Mi hogar' : 'My Home');
+    final customCtrl = TextEditingController(
+      text: _selectedRoom.isNotEmpty ? _selectedRoom : currentHome,
+    );
+
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.isDark ? p.cardSurface : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          top: 16,
+          bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                isEs ? 'Seleccionar hogar o ubicación' : 'Select Home or Location',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: p.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              ...homes.map(
+                (h) => ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    h,
+                    style: TextStyle(fontSize: 15, color: p.textPrimary),
+                  ),
+                  trailing: currentHome == h
+                      ? const Icon(
+                          Icons.check_rounded,
+                          color: Color(0xFF3598FF),
+                        )
+                      : null,
+                  onTap: () {
+                    setState(() => _selectedHome = h);
+                    Navigator.of(ctx).pop();
+                  },
+                ),
+              ),
+              const Divider(height: 16),
+              TextField(
+                key: const Key('device_settings_location_input'),
+                controller: customCtrl,
+                decoration: InputDecoration(
+                  labelText: isEs
+                      ? 'Nueva habitación personalizada'
+                      : 'Custom room name',
+                ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(customCtrl.text.trim()),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF3598FF),
+                ),
+                child: Text(isEs ? 'Usar ubicación' : 'Use Location'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (picked != null && picked.trim().isNotEmpty && mounted) {
+      setState(() {
+        _selectedRoom = picked.trim();
+      });
+    }
+  }
+
+  Future<void> _handleSave(bool isEs) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final defaultHome = isEs ? 'Mi hogar' : 'My Home';
+    final effectiveHome =
+        _selectedHome.isNotEmpty ? _selectedHome : defaultHome;
+    final roomToSave =
+        _selectedRoom.trim().isNotEmpty ? _selectedRoom.trim() : effectiveHome;
+    try {
+      await widget.onSave(roomToSave);
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final s = UiPreferencesScope.of(context).strings;
+    final isDark = p.isDark;
+    final canvasBg = isDark ? p.pageBg : const Color(0xFFF4F5F7);
+    final cardBg = isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+    final dividerColor = isDark ? p.dividerLine : const Color(0xFFF1F3F5);
+    final homeLabel = _selectedHome.isNotEmpty
+        ? _selectedHome
+        : (s.isEs ? 'Mi hogar' : 'My Home');
+    final rooms = _buildRoomList(s.isEs);
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: cardBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          icon: Icon(
+            Icons.arrow_back_rounded,
+            color: isDark ? p.textPrimary : const Color(0xFF111827),
+          ),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text(
+          s.isEs ? 'Asignar ubicación' : 'Assign Location',
+          style: TextStyle(
+            fontSize: 17.5,
+            fontWeight: FontWeight.w600,
+            color: isDark ? p.textPrimary : const Color(0xFF111827),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('device_settings_save_location_btn'),
+            onPressed: _saving ? null : () => _handleSave(s.isEs),
+            child: Text(
+              s.isEs ? 'Guardar' : 'Save',
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+                color: isDark ? p.textPrimary : const Color(0xFF111827),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.only(top: 12, bottom: 32),
+        children: <Widget>[
+          // Top Home Selector Card ("My Home >")
+          Material(
+            color: cardBg,
+            child: InkWell(
+              key: const Key('assign_location_home_row'),
+              onTap: () => _pickHomeOrCustomLocation(context, s.isEs),
+              child: Container(
+                height: 58,
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        homeLabel,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w400,
+                          color: isDark
+                              ? p.textPrimary
+                              : const Color(0xFF1F2937),
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: isDark ? p.textSecondary : const Color(0xFFC0C4CC),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          // Grouped Room Rows ("Livingroom", "Bedroom", "Other", ...)
+          Material(
+            color: cardBg,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (int i = 0; i < rooms.length; i++) ...<Widget>[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      thickness: 0.7,
+                      indent: 18,
+                      color: dividerColor,
+                    ),
+                  InkWell(
+                    key: Key('assign_location_room_${rooms[i]}'),
+                    onTap: () => setState(() => _selectedRoom = rooms[i]),
+                    child: Container(
+                      height: 58,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              rooms[i],
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w400,
+                                color: isDark
+                                    ? p.textPrimary
+                                    : const Color(0xFF1F2937),
+                              ),
+                            ),
+                          ),
+                          if (_selectedRoom.toLowerCase() ==
+                              rooms[i].toLowerCase())
+                            const Icon(
+                              Icons.check_rounded,
+                              size: 20,
+                              color: Color(0xFF3598FF),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
