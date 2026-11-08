@@ -80,10 +80,10 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
   bool _saving = false;
   bool _isEditingForm = false;
   String? _editingId;
-  int _selectedHour = 7;
+  int _selectedHour = 6;
   int _selectedMinute = 0;
   int _weekdaysMask = 0x7F; // Everyday by default
-  bool _turnOn = false; // OFF by default (matches Screenshot 3)
+  bool _turnOn = false; // OFF by default (matches Screenshot)
   int _targetChannel = 1;
   bool _initializedFromExisting = false;
 
@@ -138,7 +138,7 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
     setState(() {
       _isEditingForm = openEditor;
       _editingId = null;
-      _selectedHour = 7;
+      _selectedHour = 6;
       _selectedMinute = 0;
       _weekdaysMask = 0x7F;
       _turnOn = false;
@@ -502,22 +502,6 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
               ),
             ),
             actions: <Widget>[
-              if (schedules.isEmpty)
-                IconButton(
-                  key: const Key('schedule_add_btn'),
-                  tooltip: s.isEs ? 'Nuevo horario' : 'New schedule',
-                  onPressed: (_saving || totalSlots >= 8)
-                      ? null
-                      : () => _resetForNewSchedule(
-                            isMulti: isMulti,
-                            openEditor: true,
-                          ),
-                  icon: Icon(
-                    Icons.add_rounded,
-                    size: 22,
-                    color: p.isDark ? p.textSecondary : const Color(0xFF5A6068),
-                  ),
-                ),
               TextButton(
                 key: const Key('schedule_save_btn'),
                 onPressed: canAddOrSave
@@ -541,160 +525,131 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
               const SizedBox(width: 4),
             ],
           ),
-          body: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                const SizedBox(height: 10),
-                // 2-column vertical drum wheel picker (`07 h` | `00 min`)
-                Container(
-                  color: cardBg,
-                  height: 225,
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: _TimerDrumWheelColumn(
-                          controller: _hourWheelCtrl,
-                          itemCount: 24,
-                          selectedIndex: _selectedHour,
-                          labelBuilder: (idx) =>
-                              '${idx.toString().padLeft(2, '0')} h',
-                          onChanged: (idx) =>
-                              setState(() => _selectedHour = idx),
-                        ),
-                      ),
-                      Expanded(
-                        child: _TimerDrumWheelColumn(
-                          controller: _minWheelCtrl,
-                          itemCount: 60,
-                          selectedIndex: _selectedMinute,
-                          labelBuilder: (idx) =>
-                              '${idx.toString().padLeft(2, '0')} min',
-                          onChanged: (idx) =>
-                              setState(() => _selectedMinute = idx),
-                        ),
-                      ),
-                    ],
+          body: LayoutBuilder(
+            builder: (context, viewportConstraints) {
+              return SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: viewportConstraints.maxHeight,
                   ),
-                ),
-                const SizedBox(height: 10),
-                // `Repeat` row card (`Everyday >`)
-                _TimerCleanRowCard(
-                  rowKey: const Key('schedule_repeat_row'),
-                  title: s.isEs ? 'Repetir' : 'Repeat',
-                  valueText: _weekdaysMask == 0x7F
-                      ? (s.isEs ? 'Todos los días' : 'Everyday')
-                      : ScheduledTimer.formatWeekdaysMask(
-                          _weekdaysMask,
-                          isEs: s.isEs,
+                  child: IntrinsicHeight(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const SizedBox(height: 10),
+                        // 2-column vertical drum wheel picker (`06 h` | `00 min`)
+                        Container(
+                          color: cardBg,
+                          height: 225,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: _TimerDrumWheelColumn(
+                                  controller: _hourWheelCtrl,
+                                  itemCount: 24,
+                                  selectedIndex: _selectedHour,
+                                  labelBuilder: (idx) =>
+                                      '${idx.toString().padLeft(2, '0')} h',
+                                  onChanged: (idx) =>
+                                      setState(() => _selectedHour = idx),
+                                ),
+                              ),
+                              Expanded(
+                                child: _TimerDrumWheelColumn(
+                                  controller: _minWheelCtrl,
+                                  itemCount: 60,
+                                  selectedIndex: _selectedMinute,
+                                  labelBuilder: (idx) =>
+                                      '${idx.toString().padLeft(2, '0')} min',
+                                  onChanged: (idx) =>
+                                      setState(() => _selectedMinute = idx),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                  onTap: () => _openRepeatSheet(context, isEs: s.isEs),
-                ),
-                const SizedBox(height: 10),
-                // `Add action` row card (`OFF >` / `ON >`)
-                _TimerCleanRowCard(
-                  rowKey: const Key('schedule_action_row'),
-                  title: s.isEs ? 'Añadir acción' : 'Add action',
-                  valueText: _turnOn ? 'ON' : 'OFF',
-                  onTap: () async {
-                    final picked = await _showOnOffActionSheet(
-                      context,
-                      currentTurnOn: _turnOn,
-                      isEs: s.isEs,
-                    );
-                    if (picked != null && mounted) {
-                      setState(() => _turnOn = picked);
-                    }
-                  },
-                ),
-                if (isMulti) ...<Widget>[
-                  const SizedBox(height: 10),
-                  Container(
-                    color: cardBg,
-                    padding: const EdgeInsets.all(16),
-                    child: _ChannelTargetSelector(
-                      isEs: s.isEs,
-                      channelCount: channelCount,
-                      selectedChannel: _targetChannel,
-                      onChanged: (ch) => setState(() => _targetChannel = ch),
-                    ),
-                  ),
-                ],
-                if (schedules.isNotEmpty) ...<Widget>[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
-                    child: Text(
-                      s.isEs
-                          ? 'Horarios guardados (${schedules.length}/8)'
-                          : 'Saved schedules (${schedules.length}/8)',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: p.isDark
-                            ? p.textSecondary
-                            : const Color(0xFF8C9198),
-                      ),
-                    ),
-                  ),
-                  for (final item in schedules)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 1),
-                      child: _CompactTimerRowTile(
-                        key: Key('schedule_item_${item.id}'),
-                        selected: _editingId == item.id,
-                        title: item.humanTitle(isEs: s.isEs),
-                        subtitle: item.humanSubtitle(
-                          isEs: s.isEs,
-                          channelCount: channelCount,
+                        const SizedBox(height: 10),
+                        // `Repeat` row card (`Everyday >`)
+                        _TimerCleanRowCard(
+                          rowKey: const Key('schedule_repeat_row'),
+                          title: s.isEs ? 'Repetir' : 'Repeat',
+                          valueText: _weekdaysMask == 0x7F
+                              ? (s.isEs ? 'Todos los días' : 'Everyday')
+                              : ScheduledTimer.formatWeekdaysMask(
+                                  _weekdaysMask,
+                                  isEs: s.isEs,
+                                ),
+                          onTap: () => _openRepeatSheet(context, isEs: s.isEs),
                         ),
-                        actionText: item.targetSwitchOn ? 'ON' : 'OFF',
-                        enabled: item.enabled,
-                        busy: _saving,
-                        onTap: () =>
-                            _loadScheduleIntoWheel(item, isMulti: isMulti),
-                        onToggle: (next) {
-                          final updated = device.timers
-                              .map((t) => t.id == item.id
-                                  ? t.copyWith(enabled: next)
-                                  : t)
-                              .toList();
-                          _saveTimers(device, platformDev, updated);
-                        },
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 140),
-                // Bottom full-width white `Delete` card (Screenshot 3)
-                Material(
-                  color: cardBg,
-                  child: InkWell(
-                    key: const Key('schedule_delete_btn'),
-                    onTap: _saving
-                        ? null
-                        : () => _handleDeleteCurrentSchedule(
-                              device,
-                              platformDev,
-                              isMulti: isMulti,
+                        const SizedBox(height: 10),
+                        // `Add action` row card (`OFF >` / `ON >`)
+                        _TimerCleanRowCard(
+                          rowKey: const Key('schedule_action_row'),
+                          title: s.isEs ? 'Añadir acción' : 'Add action',
+                          valueText: _turnOn ? 'ON' : 'OFF',
+                          onTap: () async {
+                            final picked = await _showOnOffActionSheet(
+                              context,
+                              currentTurnOn: _turnOn,
+                              isEs: s.isEs,
+                            );
+                            if (picked != null && mounted) {
+                              setState(() => _turnOn = picked);
+                            }
+                          },
+                        ),
+                        if (isMulti) ...<Widget>[
+                          const SizedBox(height: 10),
+                          Container(
+                            color: cardBg,
+                            padding: const EdgeInsets.all(16),
+                            child: _ChannelTargetSelector(
+                              isEs: s.isEs,
+                              channelCount: channelCount,
+                              selectedChannel: _targetChannel,
+                              onChanged: (ch) =>
+                                  setState(() => _targetChannel = ch),
                             ),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      alignment: Alignment.center,
-                      child: Text(
-                        s.isEs ? 'Eliminar' : 'Delete',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w400,
-                          color: Color(0xFFE53935),
+                          ),
+                        ],
+                        const Spacer(),
+                        const SizedBox(height: 24),
+                        // Bottom full-width white `Delete` card
+                        Material(
+                          color: cardBg,
+                          child: InkWell(
+                            key: const Key('schedule_delete_btn'),
+                            onTap: _saving
+                                ? null
+                                : () => _handleDeleteCurrentSchedule(
+                                      device,
+                                      platformDev,
+                                      isMulti: isMulti,
+                                    ),
+                            child: Container(
+                              width: double.infinity,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 16),
+                              alignment: Alignment.center,
+                              child: Text(
+                                s.isEs ? 'Eliminar' : 'Delete',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w400,
+                                  color: Color(0xFFE53935),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(height: 28),
+                      ],
                     ),
                   ),
                 ),
-                const SizedBox(height: 28),
-              ],
-            ),
+              );
+            },
           ),
         );
       },
@@ -954,18 +909,6 @@ class _SwitchCountdownScreenState extends State<SwitchCountdownScreen> {
               ),
             ),
             actions: <Widget>[
-              IconButton(
-                key: const Key('countdown_add_btn'),
-                tooltip: s.isEs ? 'Nuevo temporizador' : 'New timer',
-                onPressed: (_saving || totalSlots >= 8)
-                    ? null
-                    : () => _resetForNewCountdown(isMulti: isMulti),
-                icon: Icon(
-                  Icons.add_rounded,
-                  size: 22,
-                  color: p.isDark ? p.textSecondary : const Color(0xFF5A6068),
-                ),
-              ),
               TextButton(
                 key: const Key('countdown_save_btn'),
                 onPressed: canSave
@@ -1055,77 +998,6 @@ class _SwitchCountdownScreenState extends State<SwitchCountdownScreen> {
                   ),
                 ],
                 if (countdowns.isNotEmpty) ...<Widget>[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
-                    child: Text(
-                      s.isEs
-                          ? 'Temporizadores activos (${countdowns.length})'
-                          : 'Active timers (${countdowns.length})',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: p.isDark
-                            ? p.textSecondary
-                            : const Color(0xFF8C9198),
-                      ),
-                    ),
-                  ),
-                  for (final item in countdowns)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 1),
-                      child: _CompactTimerRowTile(
-                        key: Key('countdown_item_${item.id}'),
-                        selected: _editingId == item.id,
-                        title: item.humanTitle(isEs: s.isEs),
-                        subtitle: item.humanSubtitle(
-                          isEs: s.isEs,
-                          channelCount: channelCount,
-                        ),
-                        actionText: item.targetSwitchOn ? 'ON' : 'OFF',
-                        enabled: item.enabled,
-                        busy: _saving,
-                        onTap: () {
-                          final nowEpoch = DateTime.now()
-                                  .toUtc()
-                                  .millisecondsSinceEpoch ~/
-                              1000;
-                          final rem = item.targetEpochSec > nowEpoch
-                              ? item.targetEpochSec - nowEpoch
-                              : 30 * 60;
-                          setState(() {
-                            _editingId = item.id;
-                            _hours = (rem ~/ 3600).clamp(0, 23);
-                            _minutes = ((rem % 3600) ~/ 60).clamp(0, 59);
-                            _turnOn = item.targetSwitchOn;
-                            _targetChannel = isMulti ? item.channel : 1;
-                          });
-                          if (_hourWheelCtrl.hasClients) {
-                            _hourWheelCtrl.jumpToItem(_hours);
-                          }
-                          if (_minWheelCtrl.hasClients) {
-                            _minWheelCtrl.jumpToItem(_minutes);
-                          }
-                        },
-                        onToggle: (next) {
-                          final nowSec = DateTime.now()
-                                  .toUtc()
-                                  .millisecondsSinceEpoch ~/
-                              1000;
-                          final nextAt = (next && item.targetEpochSec <= nowSec)
-                              ? nowSec + 15 * 60
-                              : item.targetEpochSec;
-                          final updated = device.timers
-                              .map((t) => t.id == item.id
-                                  ? t.copyWith(
-                                      enabled: next,
-                                      targetEpochSec: nextAt,
-                                    )
-                                  : t)
-                              .toList();
-                          _saveTimers(device, platformDev, updated);
-                        },
-                      ),
-                    ),
                   const SizedBox(height: 24),
                   Material(
                     color: cardBg,
@@ -1508,26 +1380,6 @@ class _SwitchLoopTimerScreenState extends State<SwitchLoopTimerScreen> {
               ),
             ),
             actions: <Widget>[
-              IconButton(
-                key: const Key('loop_add_btn'),
-                tooltip: s.isEs ? 'Nuevo ciclo' : 'New loop timer',
-                onPressed: (_saving || totalSlots >= 8)
-                    ? null
-                    : () => setState(() {
-                          _editingId = null;
-                          _repeatHours = 0;
-                          _repeatMinutes = 30;
-                          _offDurationSec = 30 * 60;
-                          _startOn = true;
-                          _enabledFlag = true;
-                          _startDateTime = DateTime.now();
-                        }),
-                icon: Icon(
-                  Icons.add_rounded,
-                  size: 22,
-                  color: p.isDark ? p.textSecondary : const Color(0xFF5A6068),
-                ),
-              ),
               TextButton(
                 key: const Key('loop_save_btn'),
                 onPressed: canSave
@@ -1737,111 +1589,6 @@ class _SwitchLoopTimerScreenState extends State<SwitchLoopTimerScreen> {
           : rawPlatform;
   final sw = enrichedPlatform?.toSwitchDevice() ?? localDev;
   return (device: sw, platformDev: enrichedPlatform);
-}
-
-class _CompactTimerRowTile extends StatelessWidget {
-  const _CompactTimerRowTile({
-    super.key,
-    required this.selected,
-    required this.title,
-    required this.subtitle,
-    required this.actionText,
-    required this.enabled,
-    required this.busy,
-    required this.onTap,
-    required this.onToggle,
-  });
-
-  final bool selected;
-  final String title;
-  final String subtitle;
-  final String actionText;
-  final bool enabled;
-  final bool busy;
-  final VoidCallback onTap;
-  final ValueChanged<bool> onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    final cardBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
-    return Material(
-      color: cardBg,
-      child: InkWell(
-        onTap: busy ? null : onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: 4,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: selected
-                      ? const Color(0xFF3598FF)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Text(
-                          title,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            fontFamily: AppTokens.fontNumbers,
-                            color: p.isDark
-                                ? p.textPrimary
-                                : const Color(0xFF1A1D21),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          actionText,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF3598FF),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: p.isDark
-                            ? p.textSecondary
-                            : const Color(0xFF8C9198),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Switch(
-                value: enabled,
-                onChanged: busy ? null : onToggle,
-                activeThumbColor: const Color(0xFF1E90FF),
-                activeTrackColor: const Color(0xFFB6DCFF),
-                inactiveThumbColor: Colors.white,
-                inactiveTrackColor: p.isDark
-                    ? const Color(0xFF3E4552)
-                    : const Color(0xFFE2E5EA),
-                trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 Future<bool?> _showOnOffActionSheet(

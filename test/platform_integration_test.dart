@@ -1349,7 +1349,7 @@ void main() {
         expect(persistedTimers, hasLength(1));
         expect(persistedTimers.first['type'], 'repeat');
         expect(find.byKey(const Key('schedule_add_btn')), findsOneWidget);
-        expect(find.text('07:00'), findsOneWidget);
+        expect(find.text('06:00'), findsOneWidget);
 
         // Pop back to SwitchDetailScreen
         Navigator.of(tester.element(find.byType(SwitchScheduleScreen))).pop();
@@ -1363,8 +1363,6 @@ void main() {
         expect(find.byType(SwitchScheduleScreen), findsNothing);
         expect(find.text('Ciclo'), findsNothing);
 
-        await tester.tap(find.byKey(const Key('countdown_add_btn')));
-        await tester.pumpAndSettle();
         await tester.ensureVisible(find.byKey(const Key('countdown_save_btn')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('countdown_save_btn')));
@@ -1384,8 +1382,6 @@ void main() {
         expect(find.byType(SwitchScheduleScreen), findsNothing);
         expect(find.text('Temporizador'), findsNothing);
 
-        await tester.tap(find.byKey(const Key('loop_add_btn')));
-        await tester.pumpAndSettle();
         await tester.ensureVisible(find.byKey(const Key('loop_save_btn')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('loop_save_btn')));
