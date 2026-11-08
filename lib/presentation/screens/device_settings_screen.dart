@@ -17,6 +17,7 @@ import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
 import '../widgets/display_as_catalog.dart';
 import 'firmware_ota_screen.dart';
+import 'schedule_timer_screen.dart';
 import 'unified_onboarding_screen.dart';
 
 String formatStartupModeLabel(StartupMode mode, {required bool isEs}) {
@@ -1487,148 +1488,27 @@ class _DeviceSmartSceneScreenState extends State<DeviceSmartSceneScreen> {
       <({String title, String detail, DateTime timestamp})>[];
 
   Future<void> _openCreateSceneSheet(BuildContext context) async {
-    final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
-    final nameCtrl = TextEditingController(
-      text: s.isEs
-          ? 'Escena ${widget.deviceName}'
-          : '${widget.deviceName} Scene',
-    );
-    var turnOn = true;
-    var triggerLabel = s.isEs
-        ? 'Ejecución manual (Toque rápido)'
-        : 'Tap-to-Run (Manual)';
-
-    final created = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: p.cardSurface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+    final created = await Navigator.of(context).push<
+        ({String name, String trigger, bool turnOn})>(
+      MaterialPageRoute<({String name, String trigger, bool turnOn})>(
+        builder: (_) => SmartSceneAddScreen(
+          deviceName: widget.deviceName,
+          isEs: s.isEs,
+        ),
       ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  18,
-                  16,
-                  18,
-                  MediaQuery.of(ctx).viewInsets.bottom + 18,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Text(
-                      s.isEs
-                          ? 'Nueva escena inteligente'
-                          : 'New Smart Scene',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w600,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      key: const Key('smart_scene_name_input'),
-                      controller: nameCtrl,
-                      decoration: InputDecoration(
-                        labelText:
-                            s.isEs ? 'Nombre de la escena' : 'Scene Name',
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      s.isEs ? 'Condición de disparo' : 'Trigger condition',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: p.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: <String>[
-                        s.isEs
-                            ? 'Ejecución manual (Toque rápido)'
-                            : 'Tap-to-Run (Manual)',
-                        s.isEs ? 'Al anochecer (19:00)' : 'At Sunset (19:00)',
-                        s.isEs ? 'Al amanecer (06:30)' : 'At Sunrise (06:30)',
-                      ].map((opt) {
-                        return ChoiceChip(
-                          label: Text(opt),
-                          selected: triggerLabel == opt,
-                          onSelected: (_) =>
-                              setSheetState(() => triggerLabel = opt),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      s.isEs ? 'Acción del dispositivo' : 'Device action',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: p.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: ChoiceChip(
-                            key: const Key('smart_scene_action_on'),
-                            label: Text(s.isEs ? 'Encender (ON)' : 'Turn ON'),
-                            selected: turnOn,
-                            onSelected: (_) =>
-                                setSheetState(() => turnOn = true),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ChoiceChip(
-                            key: const Key('smart_scene_action_off'),
-                            label: Text(s.isEs ? 'Apagar (OFF)' : 'Turn OFF'),
-                            selected: !turnOn,
-                            onSelected: (_) =>
-                                setSheetState(() => turnOn = false),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    FilledButton(
-                      key: const Key('smart_scene_save_btn'),
-                      onPressed: () => Navigator.of(ctx).pop(true),
-                      child: Text(s.isEs ? 'Guardar escena' : 'Save Scene'),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
     );
 
-    if (created != true || !mounted) return;
-    final cleanName = nameCtrl.text.trim().isNotEmpty
-        ? nameCtrl.text.trim()
-        : (s.isEs ? 'Escena inteligente' : 'Smart Scene');
+    if (created == null || !mounted) return;
     final now = DateTime.now();
     setState(() {
       _customScenes.insert(
         0,
         (
           id: 'sc_${now.millisecondsSinceEpoch}',
-          name: cleanName,
-          trigger: triggerLabel,
-          turnOn: turnOn,
+          name: created.name,
+          trigger: created.trigger,
+          turnOn: created.turnOn,
           enabled: true,
           createdAt: now,
         ),
@@ -1636,9 +1516,9 @@ class _DeviceSmartSceneScreenState extends State<DeviceSmartSceneScreen> {
       _sceneLogs.insert(
         0,
         (
-          title: cleanName,
+          title: created.name,
           detail:
-              '${widget.deviceName} -> ${turnOn ? "ON" : "OFF"} ($triggerLabel)',
+              '${widget.deviceName} -> ${created.turnOn ? "ON" : "OFF"} (${created.trigger})',
           timestamp: now,
         ),
       );
@@ -4151,6 +4031,496 @@ class _AssignLocationScreenState extends State<AssignLocationScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Full-screen `Add` (`Añadir`) scene builder matching `media_1794144608862_881481ad.png`:
+/// White AppBar (`<-`, `Add` / `Añadir`, `Save` / `Guardar`), `If` (`this triggers`)
+/// section with soft periwinkle-blue `+ Add` button card, and `Then` (`that actions`)
+/// section with soft periwinkle-blue `+ Add` button card.
+class SmartSceneAddScreen extends StatefulWidget {
+  const SmartSceneAddScreen({
+    super.key,
+    required this.deviceName,
+    required this.isEs,
+  });
+
+  final String deviceName;
+  final bool isEs;
+
+  @override
+  State<SmartSceneAddScreen> createState() => _SmartSceneAddScreenState();
+}
+
+class _SmartSceneAddScreenState extends State<SmartSceneAddScreen> {
+  String? _selectedTrigger;
+  bool? _selectedTurnOn;
+
+  Future<void> _openSetTrigger() async {
+    final picked = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(
+        builder: (_) => SmartSceneSetTriggerScreen(isEs: widget.isEs),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedTrigger = picked);
+    }
+  }
+
+  Future<void> _openSetAction() async {
+    final picked = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => SwitchActionPickerScreen(
+          initialTurnOn: _selectedTurnOn ?? true,
+          isEs: widget.isEs,
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedTurnOn = picked);
+    }
+  }
+
+  void _handleSave() {
+    final trigger = _selectedTrigger ??
+        (widget.isEs ? 'Tocar para ejecutar' : 'Tap to perform');
+    final turnOn = _selectedTurnOn ?? true;
+    final sceneName =
+        '${widget.deviceName} ${turnOn ? "ON" : "OFF"} ($trigger)';
+    Navigator.of(context).pop((
+      name: sceneName,
+      trigger: trigger,
+      turnOn: turnOn,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = p.isDark;
+    final canvasBg = isDark ? p.pageBg : const Color(0xFFF6F7FB);
+    final cardBg = isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+    final addCardBg =
+        isDark ? const Color(0xFF1E293B) : const Color(0xFFDCEAFE);
+    const addAccent = Color(0xFF4285F4);
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: cardBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          icon: Icon(
+            Icons.arrow_back_rounded,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+          ),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text(
+          widget.isEs ? 'Añadir' : 'Add',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('smart_scene_save_btn'),
+            onPressed: _handleSave,
+            child: Text(
+              widget.isEs ? 'Guardar' : 'Save',
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+                color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 22, 16, 32),
+        children: <Widget>[
+          // Section 1: If / this triggers
+          Text(
+            widget.isEs ? 'Si' : 'If',
+            style: TextStyle(
+              fontSize: 18.5,
+              fontWeight: FontWeight.w500,
+              color: isDark ? p.textPrimary : const Color(0xFF1F2937),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            widget.isEs ? 'esto activa' : 'this triggers',
+            style: TextStyle(
+              fontSize: 13.5,
+              color: isDark ? p.textSecondary : const Color(0xFF8C9198),
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (_selectedTrigger != null) ...<Widget>[
+            Material(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: _openSetTrigger,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.bolt_rounded,
+                        color: addAccent,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _selectedTrigger!,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: isDark
+                                ? p.textPrimary
+                                : const Color(0xFF1F2937),
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: isDark
+                            ? p.textSecondary
+                            : const Color(0xFFC0C4CC),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          Material(
+            color: addCardBg,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              key: const Key('smart_scene_add_trigger_btn'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: _openSetTrigger,
+              child: SizedBox(
+                height: 76,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: const BoxDecoration(
+                        color: addAccent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.add_rounded,
+                        size: 20,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      widget.isEs ? 'Añadir' : 'Add',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: addAccent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 28),
+          // Section 2: Then / that actions
+          Text(
+            widget.isEs ? 'Entonces' : 'Then',
+            style: TextStyle(
+              fontSize: 18.5,
+              fontWeight: FontWeight.w500,
+              color: isDark ? p.textPrimary : const Color(0xFF1F2937),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            widget.isEs ? 'esas acciones' : 'that actions',
+            style: TextStyle(
+              fontSize: 13.5,
+              color: isDark ? p.textSecondary : const Color(0xFF8C9198),
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (_selectedTurnOn != null) ...<Widget>[
+            Material(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: _openSetAction,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(
+                        Icons.power_settings_new_rounded,
+                        color: addAccent,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '${widget.deviceName}: ${_selectedTurnOn! ? "ON" : "OFF"}',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: isDark
+                                ? p.textPrimary
+                                : const Color(0xFF1F2937),
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: isDark
+                            ? p.textSecondary
+                            : const Color(0xFFC0C4CC),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          Material(
+            color: addCardBg,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              key: const Key('smart_scene_add_action_btn'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: _openSetAction,
+              child: SizedBox(
+                height: 76,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: const BoxDecoration(
+                        color: addAccent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.add_rounded,
+                        size: 20,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      widget.isEs ? 'Añadir' : 'Add',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: addAccent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Full-screen `Set Trigger` (`Configurar disparador`) view matching `media_1794144639816_4e7f1263.png`:
+/// 4 rounded white cards: `Tap to perform`, `Time of Day`, `Sunrise/Sunset`, `Smart Device`.
+class SmartSceneSetTriggerScreen extends StatelessWidget {
+  const SmartSceneSetTriggerScreen({super.key, required this.isEs});
+
+  final bool isEs;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = p.isDark;
+    final canvasBg = isDark ? p.pageBg : const Color(0xFFF6F7FB);
+    final cardBg = isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+
+    final options = <({
+      String keyId,
+      String title,
+      String subtitle,
+      IconData icon,
+      Color iconColor,
+      Color badgeBg,
+    })>[
+      (
+        keyId: 'tap_to_perform',
+        title: isEs ? 'Tocar para ejecutar' : 'Tap to perform',
+        subtitle: isEs
+            ? 'ej., al encender el aire acondicionado'
+            : 'e.g., when the AC is turned on',
+        icon: Icons.touch_app_rounded,
+        iconColor: const Color(0xFF8B5CF6),
+        badgeBg: const Color(0xFFEDE9FE),
+      ),
+      (
+        keyId: 'time_of_day',
+        title: isEs ? 'Hora del día' : 'Time of Day',
+        subtitle: isEs
+            ? 'ej., 9:00 a.m. todos los días'
+            : 'e.g., 9:00 am every day',
+        icon: Icons.alarm_rounded,
+        iconColor: const Color(0xFF2563EB),
+        badgeBg: const Color(0xFFDBEAFE),
+      ),
+      (
+        keyId: 'sunrise_sunset',
+        title: isEs ? 'Amanecer/Atardecer' : 'Sunrise/Sunset',
+        subtitle: isEs ? 'ej., al amanecer' : 'e.g., at sunrise',
+        icon: Icons.wb_twilight_rounded,
+        iconColor: const Color(0xFFF59E0B),
+        badgeBg: const Color(0xFFFEF3C7),
+      ),
+      (
+        keyId: 'smart_device',
+        title: isEs ? 'Dispositivo inteligente' : 'Smart Device',
+        subtitle: isEs
+            ? 'ej., cuando se abre la puerta'
+            : 'e.g., when the door opens',
+        icon: Icons.dns_rounded,
+        iconColor: const Color(0xFF10B981),
+        badgeBg: const Color(0xFFD1FAE5),
+      ),
+    ];
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: cardBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          icon: Icon(
+            Icons.arrow_back_rounded,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+          ),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text(
+          isEs ? 'Configurar disparador' : 'Set Trigger',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+          ),
+        ),
+      ),
+      body: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
+        itemCount: options.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 14),
+        itemBuilder: (ctx, idx) {
+          final opt = options[idx];
+          return Material(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              key: Key('smart_scene_trigger_${opt.keyId}'),
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => Navigator.of(context).pop(opt.title),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 18,
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: opt.badgeBg,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        opt.icon,
+                        size: 24,
+                        color: opt.iconColor,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            opt.title,
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w600,
+                              color: isDark
+                                  ? p.textPrimary
+                                  : const Color(0xFF1F2937),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            opt.subtitle,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: isDark
+                                  ? p.textSecondary
+                                  : const Color(0xFF8C9198),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: isDark
+                          ? p.textSecondary
+                          : const Color(0xFFC0C4CC),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

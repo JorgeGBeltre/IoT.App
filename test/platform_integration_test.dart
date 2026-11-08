@@ -1340,9 +1340,7 @@ void main() {
         expect(find.text('Temporizador'), findsNothing);
         expect(find.text('Ciclo'), findsNothing);
 
-        // Add a recurring schedule via the bottom sheet
-        await tester.tap(find.byKey(const Key('schedule_add_btn')));
-        await tester.pumpAndSettle();
+        // Add a recurring schedule via the wheel editor, which transitions to the configured Schedule list view
         await tester.ensureVisible(find.byKey(const Key('schedule_save_btn')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('schedule_save_btn')));
@@ -1350,6 +1348,8 @@ void main() {
 
         expect(persistedTimers, hasLength(1));
         expect(persistedTimers.first['type'], 'repeat');
+        expect(find.byKey(const Key('schedule_add_btn')), findsOneWidget);
+        expect(find.text('07:00'), findsOneWidget);
 
         // Pop back to SwitchDetailScreen
         Navigator.of(tester.element(find.byType(SwitchScheduleScreen))).pop();

@@ -78,6 +78,7 @@ class SwitchScheduleScreen extends StatefulWidget {
 
 class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
   bool _saving = false;
+  bool _isEditingForm = false;
   String? _editingId;
   int _selectedHour = 7;
   int _selectedMinute = 0;
@@ -115,6 +116,7 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
   void _loadScheduleIntoWheel(ScheduledTimer item, {required bool isMulti}) {
     final local = item.toLocalSchedule();
     setState(() {
+      _isEditingForm = true;
       _editingId = item.id;
       _selectedHour = local.hourLocal.clamp(0, 23);
       _selectedMinute = local.minuteLocal.clamp(0, 59);
@@ -122,16 +124,19 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
       _turnOn = item.targetSwitchOn;
       _targetChannel = isMulti ? item.channel : 1;
     });
-    if (_hourWheelCtrl.hasClients) {
-      _hourWheelCtrl.jumpToItem(_selectedHour);
-    }
-    if (_minWheelCtrl.hasClients) {
-      _minWheelCtrl.jumpToItem(_selectedMinute);
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_hourWheelCtrl.hasClients) {
+        _hourWheelCtrl.jumpToItem(_selectedHour);
+      }
+      if (_minWheelCtrl.hasClients) {
+        _minWheelCtrl.jumpToItem(_selectedMinute);
+      }
+    });
   }
 
-  void _resetForNewSchedule({required bool isMulti}) {
+  void _resetForNewSchedule({required bool isMulti, bool openEditor = true}) {
     setState(() {
+      _isEditingForm = openEditor;
       _editingId = null;
       _selectedHour = 7;
       _selectedMinute = 0;
@@ -139,108 +144,24 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
       _turnOn = false;
       _targetChannel = isMulti ? 0 : 1;
     });
-    if (_hourWheelCtrl.hasClients) {
-      _hourWheelCtrl.jumpToItem(_selectedHour);
-    }
-    if (_minWheelCtrl.hasClients) {
-      _minWheelCtrl.jumpToItem(_selectedMinute);
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_hourWheelCtrl.hasClients) {
+        _hourWheelCtrl.jumpToItem(_selectedHour);
+      }
+      if (_minWheelCtrl.hasClients) {
+        _minWheelCtrl.jumpToItem(_selectedMinute);
+      }
+    });
   }
 
   Future<void> _openRepeatSheet(BuildContext context, {required bool isEs}) async {
-    final p = context.palette;
-    final cardBg = p.isDark ? p.cardSurface : const Color(0xFFFFFFFF);
-    const dayNamesEs = <String>[
-      'Domingo',
-      'Lunes',
-      'Martes',
-      'Miércoles',
-      'Jueves',
-      'Viernes',
-      'Sábado',
-    ];
-    const dayNamesEn = <String>[
-      'Sunday',
-      'Monday',
-      'Tuesday',
-      'Wednesday',
-      'Thursday',
-      'Friday',
-      'Saturday',
-    ];
-    final names = isEs ? dayNamesEs : dayNamesEn;
-    var tempMask = _weekdaysMask;
-
-    final pickedMask = await showModalBottomSheet<int>(
-      context: context,
-      backgroundColor: cardBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+    final pickedMask = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => ScheduleRepeatPickerScreen(
+          initialMask: _weekdaysMask,
+          isEs: isEs,
+        ),
       ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setRepState) {
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Text(
-                      isEs ? 'Repetir' : 'Repeat',
-                      style: TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w600,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        ChoiceChip(
-                          label: Text(isEs ? 'Una sola vez' : 'Once'),
-                          selected: tempMask == 0,
-                          onSelected: (_) => setRepState(() => tempMask = 0),
-                        ),
-                        ChoiceChip(
-                          label: Text(isEs ? 'Todos los días' : 'Everyday'),
-                          selected: tempMask == 0x7F,
-                          onSelected: (_) => setRepState(() => tempMask = 0x7F),
-                        ),
-                        ChoiceChip(
-                          label: Text(isEs ? 'Lun a Vie' : 'Weekdays'),
-                          selected: tempMask == 0x3E,
-                          onSelected: (_) => setRepState(() => tempMask = 0x3E),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    for (var bit = 0; bit < 7; bit++)
-                      CheckboxListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(names[bit]),
-                        value: (tempMask & (1 << bit)) != 0,
-                        activeColor: const Color(0xFF3598FF),
-                        onChanged: (_) => setRepState(() {
-                          tempMask ^= (1 << bit);
-                        }),
-                      ),
-                    const SizedBox(height: 10),
-                    FilledButton(
-                      onPressed: () => Navigator.of(ctx).pop(tempMask),
-                      child: Text(isEs ? 'Aceptar' : 'OK'),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
     );
     if (pickedMask != null && mounted) {
       setState(() => _weekdaysMask = pickedMask);
@@ -270,7 +191,10 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
         : <ScheduledTimer>[...device.timers, built];
     await _saveTimers(device, platformDev, nextList, notifySaved: true);
     if (mounted) {
-      setState(() => _editingId = built.id);
+      setState(() {
+        _editingId = built.id;
+        _isEditingForm = false;
+      });
     }
   }
 
@@ -287,7 +211,7 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
       await _saveTimers(device, platformDev, nextList);
     }
     if (mounted) {
-      _resetForNewSchedule(isMulti: isMulti);
+      _resetForNewSchedule(isMulti: isMulti, openEditor: false);
     }
   }
 
@@ -410,6 +334,143 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
         }
 
         final canAddOrSave = !_saving && (_editingId != null || totalSlots < 8);
+        final showListView = schedules.isNotEmpty && !_isEditingForm;
+
+        if (showListView) {
+          return Scaffold(
+            backgroundColor: canvasBg,
+            appBar: AppBar(
+              backgroundColor: cardBg,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              centerTitle: true,
+              leading: IconButton(
+                icon: Icon(
+                  Icons.arrow_back_rounded,
+                  color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+                ),
+                onPressed: () => Navigator.of(context).maybePop(),
+              ),
+              title: Text(
+                s.isEs ? 'Programación' : 'Schedule',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+                ),
+              ),
+              actions: <Widget>[
+                IconButton(
+                  key: const Key('schedule_add_btn'),
+                  tooltip: s.isEs ? 'Nuevo horario' : 'New schedule',
+                  onPressed: (_saving || totalSlots >= 8)
+                      ? null
+                      : () => _resetForNewSchedule(
+                            isMulti: isMulti,
+                            openEditor: true,
+                          ),
+                  icon: Icon(
+                    Icons.add_rounded,
+                    size: 26,
+                    color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+            ),
+            body: ListView.separated(
+              padding: const EdgeInsets.only(top: 12, bottom: 28),
+              itemCount: schedules.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 10),
+              itemBuilder: (ctx, idx) {
+                final item = schedules[idx];
+                final local = item.toLocalSchedule();
+                final timeLabel =
+                    '${local.hourLocal.toString().padLeft(2, '0')}:${local.minuteLocal.toString().padLeft(2, '0')}';
+                final actionLabel = item.targetSwitchOn ? 'ON' : 'OFF';
+                final repeatLabel = local.weekdaysLocal == 0x7F
+                    ? (s.isEs ? 'Todos los días' : 'Everyday')
+                    : ScheduledTimer.formatWeekdaysMask(
+                        local.weekdaysLocal,
+                        isEs: s.isEs,
+                      );
+                final channelSuffix = (isMulti && item.channel > 0)
+                    ? '  •  CH${item.channel}'
+                    : '';
+
+                return Material(
+                  color: cardBg,
+                  child: InkWell(
+                    key: Key('schedule_item_${item.id}'),
+                    onTap: () =>
+                        _loadScheduleIntoWheel(item, isMulti: isMulti),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 16,
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  timeLabel,
+                                  style: TextStyle(
+                                    fontSize: 32,
+                                    fontWeight: FontWeight.w400,
+                                    letterSpacing: -0.5,
+                                    color: p.isDark
+                                        ? p.textPrimary
+                                        : const Color(0xFF333333),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '$actionLabel  $repeatLabel$channelSuffix',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w400,
+                                    color: p.isDark
+                                        ? p.textSecondary
+                                        : const Color(0xFF8C9198),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: item.enabled,
+                            onChanged: _saving
+                                ? null
+                                : (next) {
+                                    final updated = device.timers
+                                        .map((t) => t.id == item.id
+                                            ? t.copyWith(enabled: next)
+                                            : t)
+                                        .toList();
+                                    _saveTimers(device, platformDev, updated);
+                                  },
+                            activeThumbColor: const Color(0xFF1E9AF8),
+                            activeTrackColor: const Color(0xFFBCE1FF),
+                            inactiveThumbColor: Colors.white,
+                            inactiveTrackColor: p.isDark
+                                ? const Color(0xFF3E4552)
+                                : const Color(0xFFE2E5EA),
+                            trackOutlineColor:
+                                WidgetStateProperty.all(Colors.transparent),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+        }
 
         return Scaffold(
           backgroundColor: canvasBg,
@@ -424,7 +485,13 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
                 Icons.arrow_back_rounded,
                 color: p.isDark ? p.textPrimary : const Color(0xFF1A1D21),
               ),
-              onPressed: () => Navigator.of(context).maybePop(),
+              onPressed: () {
+                if (schedules.isNotEmpty && _isEditingForm) {
+                  setState(() => _isEditingForm = false);
+                } else {
+                  Navigator.of(context).maybePop();
+                }
+              },
             ),
             title: Text(
               s.isEs ? 'Programación' : 'Schedule',
@@ -435,18 +502,22 @@ class _SwitchScheduleScreenState extends State<SwitchScheduleScreen> {
               ),
             ),
             actions: <Widget>[
-              IconButton(
-                key: const Key('schedule_add_btn'),
-                tooltip: s.isEs ? 'Nuevo horario' : 'New schedule',
-                onPressed: (_saving || totalSlots >= 8)
-                    ? null
-                    : () => _resetForNewSchedule(isMulti: isMulti),
-                icon: Icon(
-                  Icons.add_rounded,
-                  size: 22,
-                  color: p.isDark ? p.textSecondary : const Color(0xFF5A6068),
+              if (schedules.isEmpty)
+                IconButton(
+                  key: const Key('schedule_add_btn'),
+                  tooltip: s.isEs ? 'Nuevo horario' : 'New schedule',
+                  onPressed: (_saving || totalSlots >= 8)
+                      ? null
+                      : () => _resetForNewSchedule(
+                            isMulti: isMulti,
+                            openEditor: true,
+                          ),
+                  icon: Icon(
+                    Icons.add_rounded,
+                    size: 22,
+                    color: p.isDark ? p.textSecondary : const Color(0xFF5A6068),
+                  ),
                 ),
-              ),
               TextButton(
                 key: const Key('schedule_save_btn'),
                 onPressed: canAddOrSave
@@ -1778,59 +1849,367 @@ Future<bool?> _showOnOffActionSheet(
   required bool currentTurnOn,
   required bool isEs,
 }) {
-  final p = context.palette;
-  return showModalBottomSheet<bool>(
-    context: context,
-    backgroundColor: p.isDark ? p.cardSurface : const Color(0xFFFFFFFF),
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+  return Navigator.of(context).push<bool>(
+    MaterialPageRoute<bool>(
+      builder: (_) => SwitchActionPickerScreen(
+        initialTurnOn: currentTurnOn,
+        isEs: isEs,
+      ),
     ),
-    builder: (ctx) {
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
-                child: Text(
-                  isEs ? 'Añadir acción' : 'Add action',
-                  style: TextStyle(
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.w600,
-                    color: p.textPrimary,
-                  ),
-                ),
-              ),
-              ListTile(
-                key: const Key('timer_action_on_chip'),
-                title: Text(isEs ? 'ON (Encender)' : 'ON'),
-                trailing: currentTurnOn
-                    ? const Icon(
-                        Icons.check_rounded,
-                        color: Color(0xFF3598FF),
-                      )
-                    : null,
-                onTap: () => Navigator.of(ctx).pop(true),
-              ),
-              ListTile(
-                key: const Key('timer_action_off_chip'),
-                title: Text(isEs ? 'OFF (Apagar)' : 'OFF'),
-                trailing: !currentTurnOn
-                    ? const Icon(
-                        Icons.check_rounded,
-                        color: Color(0xFF3598FF),
-                      )
-                    : null,
-                onTap: () => Navigator.of(ctx).pop(false),
-              ),
-            ],
+  );
+}
+
+/// Dedicated full-screen `Action` (`Acción`) view matching `media_1794144549721_fc89a314.png`:
+/// White AppBar (`<-`, `Action` / `Acción`, `Save` / `Guardar`), and a full-width
+/// `#FFFFFF` card titled `Switch` (`Interruptor`) containing two side-by-side
+/// rounded tiles (`ON` and `OFF`) with a sky-blue checkmark circle on the active tile.
+class SwitchActionPickerScreen extends StatefulWidget {
+  const SwitchActionPickerScreen({
+    super.key,
+    required this.initialTurnOn,
+    required this.isEs,
+  });
+
+  final bool initialTurnOn;
+  final bool isEs;
+
+  @override
+  State<SwitchActionPickerScreen> createState() =>
+      _SwitchActionPickerScreenState();
+}
+
+class _SwitchActionPickerScreenState extends State<SwitchActionPickerScreen> {
+  late bool _turnOn;
+
+  @override
+  void initState() {
+    super.initState();
+    _turnOn = widget.initialTurnOn;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = p.isDark;
+    final canvasBg = isDark ? p.pageBg : const Color(0xFFF4F5F7);
+    final cardBg = isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+    final tileBg = isDark ? p.elevatedInput : const Color(0xFFF8F9FB);
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: cardBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          icon: Icon(
+            Icons.arrow_back_rounded,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+          ),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text(
+          widget.isEs ? 'Acción' : 'Action',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
           ),
         ),
-      );
-    },
-  );
+        actions: <Widget>[
+          TextButton(
+            key: const Key('action_picker_save_btn'),
+            onPressed: () => Navigator.of(context).pop(_turnOn),
+            child: Text(
+              widget.isEs ? 'Guardar' : 'Save',
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+                color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const SizedBox(height: 12),
+          Container(
+            color: cardBg,
+            padding: const EdgeInsets.fromLTRB(18, 18, 18, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  widget.isEs ? 'Interruptor' : 'Switch',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w400,
+                    color: isDark ? p.textPrimary : const Color(0xFF333333),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: InkWell(
+                        key: const Key('timer_action_on_chip'),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setState(() => _turnOn = true),
+                        child: Container(
+                          height: 74,
+                          decoration: BoxDecoration(
+                            color: tileBg,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              if (_turnOn) ...<Widget>[
+                                Container(
+                                  width: 21,
+                                  height: 21,
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF3598FF),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(
+                                    Icons.check_rounded,
+                                    size: 14,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                              Text(
+                                'ON',
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: _turnOn
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
+                                  color: _turnOn
+                                      ? const Color(0xFF3598FF)
+                                      : (isDark
+                                          ? p.textPrimary
+                                          : const Color(0xFF333333)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: InkWell(
+                        key: const Key('timer_action_off_chip'),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => setState(() => _turnOn = false),
+                        child: Container(
+                          height: 74,
+                          decoration: BoxDecoration(
+                            color: tileBg,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              if (!_turnOn) ...<Widget>[
+                                Container(
+                                  width: 21,
+                                  height: 21,
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF3598FF),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: const Icon(
+                                    Icons.check_rounded,
+                                    size: 14,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                              Text(
+                                'OFF',
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: !_turnOn
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
+                                  color: !_turnOn
+                                      ? const Color(0xFF3598FF)
+                                      : (isDark
+                                          ? p.textPrimary
+                                          : const Color(0xFF333333)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Dedicated full-screen `Repeat` (`Repetir`) view matching `media_1794144572668_5442da17.png`:
+/// White AppBar (`<-`, `Repeat` / `Repetir`, `Save` / `Guardar`), and a full-width
+/// `#FFFFFF` 7-row weekday checklist (`Sun`..`Sat` / `Dom`..`Sáb`) with hairline
+/// dividers and right sky-blue checkmarks (`#3598FF`).
+class ScheduleRepeatPickerScreen extends StatefulWidget {
+  const ScheduleRepeatPickerScreen({
+    super.key,
+    required this.initialMask,
+    required this.isEs,
+  });
+
+  final int initialMask;
+  final bool isEs;
+
+  @override
+  State<ScheduleRepeatPickerScreen> createState() =>
+      _ScheduleRepeatPickerScreenState();
+}
+
+class _ScheduleRepeatPickerScreenState
+    extends State<ScheduleRepeatPickerScreen> {
+  late int _mask;
+
+  static const List<({int bit, String es, String en})> _days =
+      <({int bit, String es, String en})>[
+    (bit: 0, es: 'Dom', en: 'Sun'),
+    (bit: 1, es: 'Lun', en: 'Mon'),
+    (bit: 2, es: 'Mar', en: 'Tue'),
+    (bit: 3, es: 'Mié', en: 'Wed'),
+    (bit: 4, es: 'Jue', en: 'Thu'),
+    (bit: 5, es: 'Vie', en: 'Fri'),
+    (bit: 6, es: 'Sáb', en: 'Sat'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _mask = widget.initialMask & 0x7F;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isDark = p.isDark;
+    final canvasBg = isDark ? p.pageBg : const Color(0xFFF4F5F7);
+    final cardBg = isDark ? p.cardSurface : const Color(0xFFFFFFFF);
+    final dividerColor = isDark ? p.dividerLine : const Color(0xFFF1F3F5);
+
+    return Scaffold(
+      backgroundColor: canvasBg,
+      appBar: AppBar(
+        backgroundColor: cardBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          icon: Icon(
+            Icons.arrow_back_rounded,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+          ),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text(
+          widget.isEs ? 'Repetir' : 'Repeat',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('repeat_picker_save_btn'),
+            onPressed: () => Navigator.of(context).pop(_mask),
+            child: Text(
+              widget.isEs ? 'Guardar' : 'Save',
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+                color: isDark ? p.textPrimary : const Color(0xFF1A1D21),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.only(top: 12, bottom: 28),
+        children: <Widget>[
+          Material(
+            color: cardBg,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (int i = 0; i < _days.length; i++) ...<Widget>[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      thickness: 0.7,
+                      indent: 18,
+                      color: dividerColor,
+                    ),
+                  InkWell(
+                    key: Key('repeat_day_${_days[i].en.toLowerCase()}'),
+                    onTap: () => setState(() {
+                      _mask ^= (1 << _days[i].bit);
+                    }),
+                    child: Container(
+                      height: 55,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              widget.isEs ? _days[i].es : _days[i].en,
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w400,
+                                color: isDark
+                                    ? p.textPrimary
+                                    : const Color(0xFF1F2937),
+                              ),
+                            ),
+                          ),
+                          if ((_mask & (1 << _days[i].bit)) != 0)
+                            const Icon(
+                              Icons.check_rounded,
+                              size: 20,
+                              color: Color(0xFF3598FF),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _TimerDrumWheelColumn extends StatelessWidget {
