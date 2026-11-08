@@ -1678,7 +1678,12 @@ void main() {
         expect(sentCommands.length, 1);
         expect(sentCommands.first['allowOfflineQueueing'], isFalse);
         expect(sentCommands.first['clientRequestId'], isNotEmpty);
-        expect(find.text('Ejecutando'), findsOneWidget);
+        expect(
+          fleet.commandStateFor(_switchId)?.phase,
+          CommandExecutionPhase.executing,
+        );
+        expect(find.text('Enviando comando'), findsNothing);
+        expect(find.text('Ejecutando'), findsNothing);
 
         // 2. Device confirms OFF via SignalR CommandStatusUpdated (stateVersion: 4)
         signalR.handleRawFrameForTesting(
@@ -1703,7 +1708,11 @@ void main() {
               })}\x1e',
         );
         await tester.pumpAndSettle();
-        expect(find.text('Confirmado'), findsOneWidget);
+        expect(
+          fleet.commandStateFor(_switchId)?.phase,
+          CommandExecutionPhase.confirmed,
+        );
+        expect(find.text('Confirmado'), findsNothing);
         expect(find.text('Apagado'), findsOneWidget);
 
         // 3. Stale out-of-order ON frame with older state_version=3 MUST be discarded
