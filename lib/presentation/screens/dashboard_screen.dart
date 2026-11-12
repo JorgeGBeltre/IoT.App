@@ -444,9 +444,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        s.isEs
-                            ? '${allDevices.length} equipos vinculados'
-                            : '${allDevices.length} paired devices',
+                        () {
+                          final linked = allDevices
+                              .where((d) => d.linkedToPlatform)
+                              .length;
+                          final local = allDevices.length - linked;
+                          if (s.isEs) {
+                            return local > 0
+                                ? '$linked vinculados · $local local${local == 1 ? '' : 'es'}'
+                                : '$linked equipos vinculados';
+                          }
+                          return local > 0
+                              ? '$linked linked · $local local'
+                              : '$linked paired devices';
+                        }(),
                         style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w800,
@@ -974,6 +985,32 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
                               ),
                             ),
                           ),
+                          if (!device.linkedToPlatform) ...<Widget>[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.elevatedInput,
+                                borderRadius: BorderRadius.circular(
+                                  AppTokens.radiusPill,
+                                ),
+                                border: Border.all(
+                                  color: p.textSecondary.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Text(
+                                AppStrings(lang).localDeviceBadge,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
                           if (device.room.isNotEmpty) ...<Widget>[
                             const SizedBox(width: 6),
                             Container(

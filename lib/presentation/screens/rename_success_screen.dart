@@ -120,7 +120,7 @@ class _RenameSuccessScreenState extends State<RenameSuccessScreen> {
                 Image.asset(AppAssets.pairSuccess, width: 76, height: 76),
                 const SizedBox(height: AppTokens.spaceMd),
                 Text(
-                  s.renameSuccessTitle,
+                  s.localOnlySuccessTitle,
                   style: TextStyle(
                     fontSize: 19,
                     fontWeight: FontWeight.w800,
@@ -146,9 +146,7 @@ class _RenameSuccessScreenState extends State<RenameSuccessScreen> {
                           BorderRadius.circular(AppTokens.radiusPill),
                     ),
                     child: Text(
-                      s.isEs
-                          ? 'Conectado y listo para usar'
-                          : 'Connected & ready to use',
+                      s.localOnlyBadge,
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -157,6 +155,16 @@ class _RenameSuccessScreenState extends State<RenameSuccessScreen> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 10),
+                Text(
+                  s.localOnlyProvisionNote,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.35,
+                    color: p.textSecondary,
+                  ),
+                ),
               ],
             ),
           ),

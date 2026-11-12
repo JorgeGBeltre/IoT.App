@@ -319,6 +319,7 @@ final class PlatformDevice {
     this.localIp = '',
     this.timers = const <ScheduledTimer>[],
     this.localSwitch,
+    this.linkedToPlatform = true,
   });
 
   final String id;
@@ -345,6 +346,11 @@ final class PlatformDevice {
   final String localIp;
   final List<ScheduledTimer> timers;
   final SwitchDevice? localSwitch;
+
+  /// `true` si el equipo está registrado/adoptado en el backend (System A).
+  /// `false` para equipos LOCAL-ONLY acuñados por System B, que sólo viven en
+  /// este teléfono y la red local (ver [PlatformDevice.fromLocalSwitch]).
+  final bool linkedToPlatform;
 
   String get effectiveWifiSsid {
     if (localSwitch?.ssid != null && localSwitch!.ssid!.trim().isNotEmpty) {
@@ -786,6 +792,7 @@ final class PlatformDevice {
     String? localIp,
     List<ScheduledTimer>? timers,
     SwitchDevice? localSwitch,
+    bool? linkedToPlatform,
   }) {
     return PlatformDevice(
       id: id ?? this.id,
@@ -813,6 +820,7 @@ final class PlatformDevice {
       localIp: localIp ?? this.localIp,
       timers: timers ?? this.timers,
       localSwitch: localSwitch ?? this.localSwitch,
+      linkedToPlatform: linkedToPlatform ?? this.linkedToPlatform,
     );
   }
 
@@ -944,6 +952,7 @@ final class PlatformDevice {
       localIp: sw.hostIp,
       timers: sw.timers,
       localSwitch: sw,
+      linkedToPlatform: false,
     );
   }
 

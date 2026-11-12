@@ -51,6 +51,15 @@ final class AppStrings {
       isEs ? 'Preparar el dispositivo' : 'Prepare the Device';
   String get renameSuccessTitle =>
       isEs ? 'Dispositivo agregado' : 'Device Added';
+  String get localOnlySuccessTitle => isEs
+      ? 'Equipo listo en tu red local'
+      : 'Device ready on your local network';
+  String get localOnlyBadge =>
+      isEs ? 'Conectado en tu red local' : 'Connected on your local network';
+  String get localOnlyProvisionNote => isEs
+      ? 'Guardado en este teléfono y tu red local. Este equipo no queda registrado en la plataforma.'
+      : 'Saved on this phone and your local network. This device is not registered on the platform.';
+  String get localDeviceBadge => isEs ? 'Local' : 'Local';
   String get pairFailedTitle =>
       isEs ? 'Error de emparejamiento' : 'Pairing Error';
 
