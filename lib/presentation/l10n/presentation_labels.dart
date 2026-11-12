@@ -189,7 +189,9 @@ final class PresentationLabels {
       return es ? 'Hace $h h' : '${h}h ago';
     }
     final d = diff.inDays;
-    return es ? 'Hace $d días' : '${d}d ago';
+    return es
+        ? (d == 1 ? 'Hace 1 día' : 'Hace $d días')
+        : '${d}d ago';
   }
 
   static String deviceFamilyLabel(

@@ -42,17 +42,21 @@ final class QrNfcMatterParserAdapter implements IQrNfcRepository {
 
     // 2. Standard Wi-Fi QR (`WIFI:S:MySsid;T:WPA;P:MyPass;;`)
     if (trimmed.startsWith('WIFI:')) {
-      final ssidMatch = RegExp(r'S:([^;]+);').firstMatch(trimmed);
-      final pwdMatch = RegExp(r'P:([^;]*);').firstMatch(trimmed);
+      // MECARD: los campos admiten caracteres escapados (\; \: \, \\), así que se
+      // consume el escape como unidad y luego se des-escapa para no truncar en \;.
+      final ssidMatch = RegExp(r'S:((?:\\.|[^;\\])*);').firstMatch(trimmed);
+      final pwdMatch = RegExp(r'P:((?:\\.|[^;\\])*);').firstMatch(trimmed);
       if (ssidMatch == null) {
         return const Err(ValidationFailure('Malformed WIFI: QR code (missing S:).'));
       }
+      String unescapeMecard(String v) =>
+          v.replaceAllMapped(RegExp(r'\\(.)'), (m) => m.group(1)!);
       return Ok(
         OnboardingPayload(
           kind: OnboardingPayloadKind.wifiNetworkQr,
           rawValue: trimmed,
-          wifiSsid: ssidMatch.group(1),
-          wifiPassword: pwdMatch?.group(1) ?? '',
+          wifiSsid: unescapeMecard(ssidMatch.group(1)!),
+          wifiPassword: unescapeMecard(pwdMatch?.group(1) ?? ''),
         ),
       );
     }

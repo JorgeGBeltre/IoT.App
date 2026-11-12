@@ -29,6 +29,11 @@ final class SecureSessionStorageAdapter implements ISessionStorage {
       : _storage = storage ??
             const FlutterSecureStorage(
               aOptions: AndroidOptions(encryptedSharedPreferences: true),
+              // Token/refresh atados a ESTE dispositivo: no deben migrar por
+              // backup/iCloud a otro equipo.
+              iOptions: IOSOptions(
+                accessibility: KeychainAccessibility.unlocked_this_device,
+              ),
             );
 
   static const String _sessionKey = 'iot_platform_user_session_v1';

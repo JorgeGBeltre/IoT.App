@@ -10,14 +10,14 @@ sealed class AppFailure {
     return raw
         .replaceAll(
           RegExp(
-            r'"(password|pass|wifi_pass|wifiPassword|devicekey|device_key|selfApikey|apikey|api_key|account|token|bind_token|ota_hmac_key)"\s*:\s*"[^"]*"',
+            r'"(password|pass|wifi_pass|wifiPassword|devicekey|device_key|selfApikey|apikey|api_key|account|token|bind_token|ota_hmac_key|mqtt_pass|mqtt_user)"\s*:\s*"[^"]*"',
             caseSensitive: false,
           ),
           r'"$1":"[REDACTED]"',
         )
         .replaceAll(
           RegExp(
-            r'(password|pass|wifi_pass|apikey|token)=([^;&\s]+)',
+            r'(password|pass|wifi_pass|mqtt_pass|mqtt_user|apikey|token)=([^;&\s]+)',
             caseSensitive: false,
           ),
           r'$1=[REDACTED]',
