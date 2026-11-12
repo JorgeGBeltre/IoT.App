@@ -793,7 +793,7 @@ class _DeviceSettingsScreenState extends State<DeviceSettingsScreen> {
                       rowKey: const Key('device_info_fw_name_row'),
                       title: s.isEs ? 'Nombre de firmware' : 'FW Name',
                       value: platformDev?.effectiveFwName ??
-                          '${device.model.trim().isEmpty ? 'IOT-ESP32' : device.model.trim().toUpperCase().replaceAll(' ', '-')}-MQTT5',
+                          (device.model.trim().isEmpty ? 'IOT-ESP32' : device.model.trim().toUpperCase().replaceAll(' ', '-')),
                     ),
                   ],
                 ),
@@ -2966,8 +2966,8 @@ class _DeviceWifiUpdateScreenState extends State<DeviceWifiUpdateScreen> {
       return (
         allowed: false,
         message: isEs
-            ? 'El dispositivo está sin conexión. Debe estar en línea en tu misma red Wi-Fi para recibir credenciales por MQTT 5.'
-            : 'The device is offline. It must be online on your same Wi-Fi network to adopt credentials via MQTT 5.',
+            ? 'El dispositivo está sin conexión. Debe estar en línea en tu misma red Wi-Fi para recibir sus credenciales.'
+            : 'The device is offline. It must be online on your same Wi-Fi network to adopt its credentials.',
         deviceSsid: deviceSsid,
         phoneSsid: phoneSsid,
       );
@@ -3037,8 +3037,8 @@ class _DeviceWifiUpdateScreenState extends State<DeviceWifiUpdateScreen> {
     return (
       allowed: true,
       message: isEs
-          ? 'Misma red Wi-Fi local verificada • Envío cifrado por MQTT 5.0'
-          : 'Same local Wi-Fi verified • Dispatched over MQTT 5.0',
+          ? 'Misma red Wi-Fi local verificada • Envío cifrado'
+          : 'Same local Wi-Fi verified • Encrypted dispatch',
       deviceSsid: deviceSsid,
       phoneSsid: phoneSsid,
     );
@@ -3156,8 +3156,8 @@ class _DeviceWifiUpdateScreenState extends State<DeviceWifiUpdateScreen> {
               SnackBar(
                 content: Text(
                   s.isEs
-                      ? 'Credenciales enviadas por MQTT 5. El dispositivo adoptará "$targetSsid".'
-                      : 'Credentials sent via MQTT 5. The device will adopt "$targetSsid".',
+                      ? 'Credenciales enviadas. El dispositivo adoptará "$targetSsid".'
+                      : 'Credentials sent. The device will adopt "$targetSsid".',
                 ),
               ),
             );
@@ -3572,8 +3572,8 @@ class _DeviceWifiUpdateScreenState extends State<DeviceWifiUpdateScreen> {
                         : const Icon(Icons.wifi_protected_setup_rounded),
                     label: Text(
                       s.isEs
-                          ? 'Cambiar red Wi-Fi por MQTT 5'
-                          : 'Update Wi-Fi via MQTT 5',
+                          ? 'Cambiar red Wi-Fi'
+                          : 'Update Wi-Fi',
                     ),
                   ),
                 ),

@@ -51,6 +51,12 @@ void main() {
   authController = AuthController(
     apiClient: apiClient,
     sessionStorage: sessionStorage,
+    // Al cerrar sesión, borrar el vault local de equipos y desvincular las
+    // credenciales Wi-Fi de la cuenta saliente (caso teléfono compartido).
+    onLogout: () async {
+      await vaultRepo.wipeAll();
+      await wifiCredentialStore.unbindAccountSession(wipeStoredVault: true);
+    },
   );
   final realtimeService = FleetSignalRService();
 

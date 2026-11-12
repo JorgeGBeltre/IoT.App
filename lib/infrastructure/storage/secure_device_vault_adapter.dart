@@ -15,6 +15,11 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
       : _storage = storage ??
             const FlutterSecureStorage(
               aOptions: AndroidOptions(encryptedSharedPreferences: true),
+              // Keychain atado a ESTE dispositivo: la deviceKey/selfApiKey no deben
+              // migrar por backup/iCloud a otro equipo.
+              iOptions: IOSOptions(
+                accessibility: KeychainAccessibility.unlocked_this_device,
+              ),
             );
 
   static const String _vaultStorageKey =
@@ -144,6 +149,17 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
       return const Ok(null);
     } catch (e) {
       return Err(TransportFailure('Failed to save local scenes: $e'));
+    }
+  }
+
+  @override
+  Future<Result<void>> wipeAll() async {
+    try {
+      await _storage.delete(key: _vaultStorageKey);
+      await _storage.delete(key: _scenesStorageKey);
+      return const Ok(null);
+    } catch (e) {
+      return Err(TransportFailure('Failed to wipe secure device vault: $e'));
     }
   }
 

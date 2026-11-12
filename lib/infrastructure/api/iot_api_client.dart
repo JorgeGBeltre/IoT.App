@@ -397,13 +397,39 @@ final class IotApiClient {
   static String _normalizeBaseUrl(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return 'http://10.0.2.2:5000/api/v1';
-    final noTrailing = trimmed.endsWith('/')
+    var noTrailing = trimmed.endsWith('/')
         ? trimmed.substring(0, trimmed.length - 1)
         : trimmed;
+    // Forzar HTTPS para hosts públicos: el texto plano (http) solo se admite contra
+    // loopback / LAN privada (dev y portales SoftAP). Un backend público en http
+    // expondría el login/JWT, así que se eleva a https.
+    final parsed = Uri.tryParse(noTrailing);
+    if (parsed != null &&
+        parsed.scheme == 'http' &&
+        !_isPrivateHost(parsed.host)) {
+      noTrailing = noTrailing.replaceFirst('http://', 'https://');
+    }
     if (RegExp(r'/api/v\d+$').hasMatch(noTrailing)) {
       return noTrailing;
     }
     return '$noTrailing/api/v1';
+  }
+
+  /// Loopback / rangos RFC1918 / `.local` donde se tolera texto plano (dev y
+  /// portales SoftAP del equipo). Cualquier otro host exige HTTPS.
+  static bool _isPrivateHost(String host) {
+    final h = host.toLowerCase();
+    if (h == 'localhost' || h == '127.0.0.1' || h == '10.0.2.2' || h == '::1') {
+      return true;
+    }
+    if (h.endsWith('.local')) return true;
+    if (h.startsWith('10.') || h.startsWith('192.168.')) return true;
+    final m = RegExp(r'^172\.(\d{1,3})\.').firstMatch(h);
+    if (m != null) {
+      final second = int.tryParse(m.group(1)!) ?? 0;
+      if (second >= 16 && second <= 31) return true;
+    }
+    return false;
   }
 
   Uri _uri(String path, [Map<String, String>? query]) {
@@ -826,8 +852,11 @@ final class IotApiClient {
     try {
       final res = await _sendAuthorized(
         (headers) => _http.get(
-          _uri('/events', <String, String>{
-            'deviceId': deviceId,
+          // Ruta por-dispositivo: el backend filtra por el {deviceId} de la ruta
+          // (EventsController.cs:30). La query `deviceId` NO la liga el backend
+          // (espera `queryDeviceId`), así que enviarla devolvía los eventos de TODO
+          // el tenant — fuga intra-tenant. Esta ruta la evita.
+          _uri('/devices/$deviceId/events', <String, String>{
             'limit': limit.toString(),
           }),
           headers: headers,

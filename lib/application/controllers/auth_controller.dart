@@ -18,11 +18,17 @@ final class AuthController extends ChangeNotifier {
   AuthController({
     required IotApiClient apiClient,
     required ISessionStorage sessionStorage,
+    Future<void> Function()? onLogout,
   })  : _apiClient = apiClient,
-        _storage = sessionStorage;
+        _storage = sessionStorage,
+        _onLogout = onLogout;
 
   final IotApiClient _apiClient;
   final ISessionStorage _storage;
+
+  /// Limpieza adicional al cerrar sesión explícitamente (p. ej. borrar el vault
+  /// local de equipos y las credenciales Wi-Fi de la cuenta saliente).
+  final Future<void> Function()? _onLogout;
 
   AuthStatus _status = AuthStatus.initializing;
   UserSession? _session;
@@ -202,6 +208,9 @@ final class AuthController extends ChangeNotifier {
     _isBusy = true;
     notifyListeners();
     await _apiClient.logout();
+    if (_onLogout != null) {
+      await _onLogout();
+    }
     _session = null;
     _isBusy = false;
     _status = AuthStatus.unauthenticated;

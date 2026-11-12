@@ -234,6 +234,13 @@ final class _FakeVaultRepo implements IDeviceVaultRepository {
     _scenes = List<LocalScene>.of(scenes);
     return const Ok(null);
   }
+
+  @override
+  Future<Result<void>> wipeAll() async {
+    _items.clear();
+    _scenes = const <LocalScene>[];
+    return const Ok(null);
+  }
 }
 
 final class _FakeLanRepo implements ILanSwitchRepository {

@@ -247,6 +247,9 @@ final class _EmptyVaultRepo implements IDeviceVaultRepository {
   @override
   Future<Result<void>> saveScenes(List<LocalScene> scenes) async =>
       const Ok(null);
+
+  @override
+  Future<Result<void>> wipeAll() async => const Ok(null);
 }
 
 Map<String, dynamic> _buildSampleDevicesPayload({
@@ -2165,7 +2168,7 @@ void main() {
                 200,
               );
             }
-            if (req.url.path == '/api/v1/events' && req.method == 'GET') {
+            if (req.url.path.endsWith('/events') && req.method == 'GET') {
               return http.Response(
                 jsonEncode(<Map<String, dynamic>>[
                   <String, dynamic>{
@@ -2254,7 +2257,7 @@ void main() {
         expect(find.text('Fabricante'), findsOneWidget);
         expect(find.text('Vesis'), findsOneWidget);
         expect(find.text('B8:1B:05:BB:BC:2C'), findsOneWidget);
-        expect(find.text('RELAY-WIFI-1CH-MQTT5'), findsOneWidget);
+        expect(find.text('RELAY-WIFI-1CH'), findsOneWidget);
 
         // Open Logs -> displays real event from /api/v1/events in date-grouped timeline
         await tester.ensureVisible(

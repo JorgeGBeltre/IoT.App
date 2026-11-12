@@ -578,7 +578,7 @@ final class PlatformDevice {
     final modelClean = model.trim().isEmpty
         ? 'IOT-ESP32'
         : model.trim().toUpperCase().replaceAll(' ', '-');
-    return '$modelClean-MQTT5';
+    return modelClean;
   }
 
   /// Normalized temperature unit (`'C'` or `'F'`).

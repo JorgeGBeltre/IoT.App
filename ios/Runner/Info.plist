@@ -37,6 +37,13 @@
 	<string>Permite escanear códigos QR de vinculación de equipos inteligentes.</string>
 	<key>NFCReaderUsageDescription</key>
 	<string>Permite leer etiquetas NFC para configurar dispositivos y ejecutar escenas.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- ATS sigue exigiendo HTTPS para hosts públicos; solo se permite texto
+		     plano hacia la red local (portales SoftAP y equipos LAN de provisión). -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>
 

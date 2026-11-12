@@ -151,9 +151,9 @@ class SwitchDeviceCard extends StatelessWidget {
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
-                                  device.hostIp.isNotEmpty
-                                      ? '${device.model} • ${device.hostIp}:${device.port}'
-                                      : '${device.model} • ID ${device.deviceId}',
+                                  device.onlineLan
+                                      ? (s.isEs ? 'En línea en tu red' : 'Online on your network')
+                                      : (s.isEs ? 'Sin conexión' : 'Offline'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
