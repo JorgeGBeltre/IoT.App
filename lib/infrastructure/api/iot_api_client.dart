@@ -671,7 +671,7 @@ final class IotApiClient {
             headers: _headers(authenticated: false),
             body: jsonEncode(<String, dynamic>{
               'email': email.trim(),
-              'otp': otpCode.trim(),
+              'otpCode': otpCode.trim(),
             }),
           )
           .timeout(const Duration(seconds: 10));

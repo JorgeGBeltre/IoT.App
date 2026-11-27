@@ -147,23 +147,7 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     );
     return res.fold(
       onOk: (_) => const Ok(null),
-      onErr: (f) async {
-        // If fresh unprovisioned device had no prior deviceKey in NVS, retry plaintext once
-        if (currentDeviceKey.isNotEmpty) {
-          final plainTarget = target.copyWith(
-            deviceKey: '',
-            encryptedLan: false,
-          );
-          final retry = await _postZeroconf(
-            device: plainTarget,
-            endpoint: '/zeroconf/config',
-            innerPayload: configPayload,
-            timeout: const Duration(seconds: 6),
-          );
-          return retry.fold(onOk: (_) => const Ok(null), onErr: Err.new);
-        }
-        return Err(f);
-      },
+      onErr: Err.new,
     );
   }
 

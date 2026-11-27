@@ -27,11 +27,28 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
   static const String _scenesStorageKey = 'iot_app_local_scenes_v1';
 
   final FlutterSecureStorage _storage;
+  String? _namespace;
+
+  /// Partitions the encrypted vault by authenticated `tenantId_userId` so
+  /// shared-phone sessions never read or overwrite another account's keys.
+  void bindNamespace(String? namespace) {
+    final sanitized = namespace
+        ?.trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    _namespace = (sanitized != null && sanitized.isNotEmpty) ? sanitized : null;
+  }
+
+  String get _effectiveVaultKey =>
+      _namespace == null ? _vaultStorageKey : '${_vaultStorageKey}_$_namespace';
+
+  String get _effectiveScenesKey => _namespace == null
+      ? _scenesStorageKey
+      : '${_scenesStorageKey}_$_namespace';
 
   @override
   Future<Result<List<SwitchDevice>>> loadSavedSwitches() async {
     try {
-      final raw = await _storage.read(key: _vaultStorageKey);
+      final raw = await _storage.read(key: _effectiveVaultKey);
       if (raw == null || raw.isEmpty) {
         return const Ok(<SwitchDevice>[]);
       }
@@ -78,7 +95,7 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
   @override
   Future<Result<List<LocalScene>>> loadSavedScenes() async {
     try {
-      final raw = await _storage.read(key: _scenesStorageKey);
+      final raw = await _storage.read(key: _effectiveScenesKey);
       if (raw == null || raw.isEmpty) {
         return const Ok(<LocalScene>[]);
       }
@@ -145,7 +162,7 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
             )
             .toList(),
       );
-      await _storage.write(key: _scenesStorageKey, value: encoded);
+      await _storage.write(key: _effectiveScenesKey, value: encoded);
       return const Ok(null);
     } catch (e) {
       return Err(TransportFailure('Failed to save local scenes: $e'));
@@ -155,8 +172,11 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
   @override
   Future<Result<void>> wipeAll() async {
     try {
+      await _storage.delete(key: _effectiveVaultKey);
+      await _storage.delete(key: _effectiveScenesKey);
       await _storage.delete(key: _vaultStorageKey);
       await _storage.delete(key: _scenesStorageKey);
+      _namespace = null;
       return const Ok(null);
     } catch (e) {
       return Err(TransportFailure('Failed to wipe secure device vault: $e'));
@@ -166,7 +186,7 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
   Future<Result<void>> _persistAll(List<SwitchDevice> devices) async {
     try {
       final encoded = jsonEncode(devices.map(_toJson).toList());
-      await _storage.write(key: _vaultStorageKey, value: encoded);
+      await _storage.write(key: _effectiveVaultKey, value: encoded);
       return const Ok(null);
     } catch (e) {
       return Err(TransportFailure('Failed to write secure device vault: $e'));

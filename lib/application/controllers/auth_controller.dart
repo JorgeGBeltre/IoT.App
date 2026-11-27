@@ -194,11 +194,24 @@ final class AuthController extends ChangeNotifier {
   }
 
   Future<void> updateServerBaseUrl(String nextUrl) async {
+    final previousOrigin = _apiClient.serverOrigin;
     await _apiClient.setBaseUrl(nextUrl);
+    if (_session != null && _apiClient.serverOrigin != previousOrigin) {
+      await _storage.clearSession();
+      _apiClient.setSessionInMemory(null);
+      if (_onLogout != null) {
+        await _onLogout();
+      }
+      _session = null;
+      _status = AuthStatus.unauthenticated;
+    }
     notifyListeners();
   }
 
   Future<void> handleForcedUnauthorized() async {
+    if (_onLogout != null) {
+      await _onLogout();
+    }
     _session = null;
     _status = AuthStatus.unauthenticated;
     notifyListeners();

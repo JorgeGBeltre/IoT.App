@@ -154,6 +154,7 @@ final class PlatformFleetController extends ChangeNotifier {
   Future<void> unbindSession() async {
     _cancelAllCommandTimers();
     await _realtime.disconnect();
+    _localSwitches?.clearSessionState();
     _cloudDevices = const <PlatformDevice>[];
     _recentAlerts.clear();
     _highestStateVersionByDevice.clear();

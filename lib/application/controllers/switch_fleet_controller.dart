@@ -100,6 +100,17 @@ final class SwitchFleetController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clearSessionState() {
+    _switches = const <SwitchDevice>[];
+    _scenes = const <LocalScene>[];
+    _sceneLogs.clear();
+    _activityLogs.clear();
+    _customRooms.clear();
+    _busyDeviceIds.clear();
+    _lastError = null;
+    notifyListeners();
+  }
+
   Future<void> discoverAndRefresh() async {
     if (_isScanning) return;
     _isScanning = true;
