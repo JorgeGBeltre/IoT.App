@@ -285,6 +285,11 @@ final class FleetSignalRService {
         _scheduleReconnect();
         continue;
       }
+      if (type == 3 && msg['error'] != null) {
+        // Hub invocation failed (e.g. unauthorized group join)
+        _setConnected(false);
+        continue;
+      }
       if (type == 1) {
         final target = (msg['target'] ?? '').toString();
         final args = msg['arguments'];

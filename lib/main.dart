@@ -45,6 +45,7 @@ void main() {
 
   late final AuthController authController;
   late final SwitchFleetController fleetController;
+  late final ProvisioningSessionController sessionController;
   final apiClient = IotApiClient(
     sessionStorage: sessionStorage,
     onUnauthorizedLogout: () => authController.handleForcedUnauthorized(),
@@ -55,8 +56,9 @@ void main() {
     // Al cerrar sesión o recibir 401 definitivo, borrar el vault local de equipos,
     // limpiar memoria en SwitchFleetController y desvincular credenciales Wi-Fi.
     onLogout: () async {
-      await vaultRepo.wipeAll();
       fleetController.clearSessionState();
+      sessionController.resetSession();
+      await vaultRepo.wipeAll();
       await wifiCredentialStore.unbindAccountSession(wipeStoredVault: true);
     },
   );
@@ -96,7 +98,7 @@ void main() {
     vaultRepository: vaultRepo,
   );
 
-  final sessionController = ProvisioningSessionController(
+  sessionController = ProvisioningSessionController(
     quickPairingUseCase: quickPairingUseCase,
     softApUseCase: softApUseCase,
     soundWaveUseCase: soundWaveUseCase,

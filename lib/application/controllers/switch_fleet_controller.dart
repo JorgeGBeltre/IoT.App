@@ -32,6 +32,7 @@ final class SwitchFleetController extends ChangeNotifier {
   final List<String> _customRooms = <String>[];
 
   bool _isScanning = false;
+  int _sessionEpoch = 0;
   final Set<String> _busyDeviceIds = <String>{};
   AppFailure? _lastError;
 
@@ -101,6 +102,8 @@ final class SwitchFleetController extends ChangeNotifier {
   }
 
   void clearSessionState() {
+    _sessionEpoch += 1;
+    _isScanning = false;
     _switches = const <SwitchDevice>[];
     _scenes = const <LocalScene>[];
     _sceneLogs.clear();
@@ -113,16 +116,25 @@ final class SwitchFleetController extends ChangeNotifier {
 
   Future<void> discoverAndRefresh() async {
     if (_isScanning) return;
+    final capturedEpoch = _sessionEpoch;
     _isScanning = true;
     _lastError = null;
     notifyListeners();
 
     final scenesRes = await _controlUseCase.loadScenes();
+    if (capturedEpoch != _sessionEpoch) {
+      return;
+    }
     if (scenesRes case Ok(:final value)) {
       _scenes = value;
     }
 
-    final res = await _discoverUseCase.execute();
+    final res = await _discoverUseCase.execute(
+      shouldAbort: () => capturedEpoch != _sessionEpoch,
+    );
+    if (capturedEpoch != _sessionEpoch) {
+      return;
+    }
     res.fold(
       onOk: (list) {
         final existingByKey = <String, SwitchDevice>{
@@ -338,7 +350,8 @@ final class SwitchFleetController extends ChangeNotifier {
     _sceneLogs.insert(0, log);
     recordActivity(
       title: 'Scene Executed: ${scene.name}',
-      subtitle: '$okCount/${scene.actions.length} LAN switch action(s) succeeded',
+      subtitle:
+          '$okCount/${scene.actions.length} LAN switch action(s) succeeded',
       category: ActivityCategory.scene,
       isError: okCount < scene.actions.length,
     );

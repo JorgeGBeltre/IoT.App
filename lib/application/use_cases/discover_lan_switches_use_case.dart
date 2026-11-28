@@ -15,8 +15,13 @@ final class DiscoverLanSwitchesUseCase {
   final ILanSwitchRepository _lanRepository;
   final IDeviceVaultRepository _vaultRepository;
 
-  Future<Result<List<SwitchDevice>>> execute() async {
+  Future<Result<List<SwitchDevice>>> execute({
+    bool Function()? shouldAbort,
+  }) async {
     final vaultRes = await _vaultRepository.loadSavedSwitches();
+    if (shouldAbort != null && shouldAbort()) {
+      return const Ok(<SwitchDevice>[]);
+    }
     final savedList = vaultRes.valueOrNull ?? const <SwitchDevice>[];
 
     final byId = <String, SwitchDevice>{
@@ -30,6 +35,9 @@ final class DiscoverLanSwitchesUseCase {
     final mdnsRes = await _lanRepository.discoverMdnsSwitches(
       knownKeysByDeviceId: knownKeys,
     );
+    if (shouldAbort != null && shouldAbort()) {
+      return const Ok(<SwitchDevice>[]);
+    }
 
     if (mdnsRes case Ok(:final value)) {
       for (final live in value) {
@@ -51,8 +59,14 @@ final class DiscoverLanSwitchesUseCase {
     // Refresh `/zeroconf/info` for reachable switches that have a known hostIp
     final refreshed = <SwitchDevice>[];
     for (final dev in byId.values) {
+      if (shouldAbort != null && shouldAbort()) {
+        return const Ok(<SwitchDevice>[]);
+      }
       if (dev.hostIp.isNotEmpty) {
         final infoRes = await _lanRepository.fetchSwitchInfo(dev);
+        if (shouldAbort != null && shouldAbort()) {
+          return const Ok(<SwitchDevice>[]);
+        }
         if (infoRes case Ok(:final value)) {
           await _vaultRepository.upsertSwitch(value);
           refreshed.add(value);

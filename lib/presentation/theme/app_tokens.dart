@@ -22,7 +22,7 @@ final class AppTokens {
   static const double radiusPill = 999.0;
 
   // Brand & Semantic Accents (shared constants)
-  static const Color brandBlue = Color(0xFF498FFF);
+  static const Color brandBlue = Color(0xFF1D6FE8);
   static const Color brandCyan = Color(0xFF2DADFE);
   static const Color statusOnline = Color(0xFF61B334);
   static const Color statusWarning = Color(0xFFEF961D);
@@ -58,12 +58,12 @@ final class IotAppPalette extends ThemeExtension<IotAppPalette> {
     cardSurface: Color(0xFFFFFFFF),
     elevatedInput: Color(0xFFF3F5F9),
     dividerLine: Color(0xFFE1E1E1),
-    brandPrimary: Color(0xFF498FFF),
-    brandGradientEnd: Color(0xFF2DADFE),
+    brandPrimary: Color(0xFF1D6FE8),
+    brandGradientEnd: Color(0xFF1558C0),
     brandTintFill: Color(0xFFDBEEFC),
     textPrimary: Color(0xFF222222),
-    textSecondary: Color(0xFF59606E),
-    textHint: Color(0xFF6B7280),
+    textSecondary: Color(0xFF565B66),
+    textHint: Color(0xFF666A73),
     statusOnline: Color(0xFF2E7D32),
     statusWarning: Color(0xFFB45309),
     statusWarningTint: Color(0xFFFCEECF),

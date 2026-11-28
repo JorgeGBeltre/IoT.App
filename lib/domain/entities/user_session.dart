@@ -12,6 +12,7 @@ final class UserSession {
     this.refreshToken,
     this.expiresAt,
     this.refreshExpiresAt,
+    this.mustChangePassword = false,
   });
 
   final String token;
@@ -24,6 +25,7 @@ final class UserSession {
   final String email;
   final String fullName;
   final String role;
+  final bool mustChangePassword;
 
   bool get isExpired {
     if (expiresAt == null) return false;
@@ -47,6 +49,7 @@ final class UserSession {
     String? email,
     String? fullName,
     String? role,
+    bool? mustChangePassword,
   }) {
     return UserSession(
       token: token ?? this.token,
@@ -59,6 +62,7 @@ final class UserSession {
       email: email ?? this.email,
       fullName: fullName ?? this.fullName,
       role: role ?? this.role,
+      mustChangePassword: mustChangePassword ?? this.mustChangePassword,
     );
   }
 
@@ -74,6 +78,7 @@ final class UserSession {
       email: (json['email'] ?? '').toString(),
       fullName: (json['fullName'] ?? '').toString(),
       role: (json['role'] ?? json['roleName'] ?? 'Operator').toString(),
+      mustChangePassword: json['mustChangePassword'] == true,
     );
   }
 
@@ -89,6 +94,7 @@ final class UserSession {
         'email': email,
         'fullName': fullName,
         'role': role,
+        'mustChangePassword': mustChangePassword,
       };
 
   static DateTime? _tryParseUtc(Object? raw) {

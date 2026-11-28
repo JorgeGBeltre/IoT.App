@@ -1082,6 +1082,7 @@ final class PlatformFleetController extends ChangeNotifier {
           localIp: candidateIp,
           chipId: device.chipId,
           unlinkProof: unlinkProof,
+          deviceKey: device.localSwitch?.deviceKey,
           port: device.localSwitch?.port ?? 8081,
         );
       }

@@ -54,8 +54,8 @@ class SwitchDetailScreen extends StatefulWidget {
   static const Color _keycapOffColor = Color(0xFFEAEAEA);
   static const Color _glyphOnColor = Color(0xFF64AEFF);
   static const Color _glyphOffColor = Color(0xFFC2C2C2);
-  static const Color _dockIconLightStage = Color(0xFFB0B5BC);
-  static const Color _dockTextLightStage = Color(0xFF8C929B);
+  static const Color _dockIconLightStage = Color(0xFF68707C);
+  static const Color _dockTextLightStage = Color(0xFF5E6572);
   static const Color _dockIconDarkStage = Color(0xFFA6A6A6);
   static const Color _dockTextDarkStage = Color(0xFFAFAFAF);
   static const Color _badgeRed = Color(0xFFF1524B);
@@ -514,13 +514,13 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
             : const Color(0xFFFFFFFF);
         final headerFg = p.isDark ? Colors.white : const Color(0xFF1A1D21);
         final headerSubFg =
-            p.isDark ? const Color(0xFF94A3B8) : const Color(0xFF7B818A);
+            p.isDark ? const Color(0xFF94A3B8) : const Color(0xFF5E6572);
 
         final stagePrimaryText =
             isDarkSurface ? Colors.white : const Color(0xFF2F3640);
         final stageSecondaryText = isDarkSurface
             ? const Color(0xFFA8AEB8)
-            : const Color(0xFF8C929B);
+            : const Color(0xFF5E6572);
         final dockIconColor = isDarkSurface
             ? SwitchDetailScreen._dockIconDarkStage
             : SwitchDetailScreen._dockIconLightStage;

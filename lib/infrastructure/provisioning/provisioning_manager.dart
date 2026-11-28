@@ -407,6 +407,7 @@ final class LocalNetworkProvisioningStrategy implements IProvisioningStrategy {
           hostIp: target.ipAddress!,
           port: target.port ?? 8081,
           deviceId: target.id,
+          currentDeviceKey: (transportBundle['devicekey'] ?? '').toString(),
           selfApiKey: (transportBundle['apikey'] ?? '').toString(),
           configPayload: <String, dynamic>{
             'mqtt_broker': serverHost,
@@ -1802,6 +1803,7 @@ final class ProvisioningManager extends ChangeNotifier {
             hostIp: transferredCandidate.ipAddress!,
             port: transferredCandidate.port ?? 8081,
             deviceId: transferredCandidate.id,
+            currentDeviceKey: cloudBundle.deviceKey,
             selfApiKey: cloudBundle.apiKey,
             configPayload: <String, dynamic>{
               'mqtt_broker': cloudBundle.brokerHost,

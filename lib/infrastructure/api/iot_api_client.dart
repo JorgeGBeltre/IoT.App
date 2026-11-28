@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
+import '../../core/crypto/zeroconf_crypto.dart';
 import '../../core/errors/app_failure.dart';
 import '../../core/result/result.dart';
 import '../../domain/entities/platform_device.dart';
@@ -420,12 +422,16 @@ final class IotApiClient {
     return '$noTrailing/api/v1';
   }
 
-  /// Loopback / rangos RFC1918 / `.local` donde se tolera texto plano (dev y
-  /// portales SoftAP del equipo). Cualquier otro host exige HTTPS.
+  /// Loopback (y rangos RFC1918 únicamente fuera de release) donde se tolera
+  /// texto plano en entorno de desarrollo. En `kReleaseMode` se exige HTTPS
+  /// para cualquier host no-loopback, evitando fugas de JWT por mDNS `.local` o Wi-Fi.
   static bool _isPrivateHost(String host) {
     final h = host.toLowerCase();
     if (h == 'localhost' || h == '127.0.0.1' || h == '10.0.2.2' || h == '::1') {
       return true;
+    }
+    if (kReleaseMode) {
+      return false;
     }
     if (h.endsWith('.local')) return true;
     if (h.startsWith('10.') || h.startsWith('192.168.')) return true;
@@ -471,19 +477,22 @@ final class IotApiClient {
       _headers(authenticated: true, extra: extraHeaders),
     ).timeout(const Duration(seconds: 12));
 
-    if (response.statusCode == 401 &&
-        _activeSession?.refreshToken != null &&
-        _activeSession!.refreshToken!.isNotEmpty) {
-      final refreshed = await refreshSession();
-      if (refreshed.isOk) {
-        response = await sendFn(
-          _headers(authenticated: true, extra: extraHeaders),
-        ).timeout(const Duration(seconds: 12));
-      } else {
-        await _storage.clearSession();
-        _activeSession = null;
-        onUnauthorizedLogout?.call();
+    if (response.statusCode == 401) {
+      if (_activeSession?.refreshToken != null &&
+          _activeSession!.refreshToken!.isNotEmpty) {
+        final refreshed = await refreshSession();
+        if (refreshed.isOk) {
+          response = await sendFn(
+            _headers(authenticated: true, extra: extraHeaders),
+          ).timeout(const Duration(seconds: 12));
+          if (response.statusCode != 401) {
+            return response;
+          }
+        }
       }
+      await _storage.clearSession();
+      _activeSession = null;
+      onUnauthorizedLogout?.call();
     }
     return response;
   }
@@ -927,21 +936,47 @@ final class IotApiClient {
     required String localIp,
     required String chipId,
     required String unlinkProof,
+    String? deviceKey,
     int port = 8081,
   }) async {
     final host = localIp.trim();
     final proof = unlinkProof.trim();
+    final key = (deviceKey ?? '').trim();
     if (!_isPrivateIpv4(host) || proof.length != 32) {
       return false;
     }
     try {
       final uri = Uri.http('$host:$port', '/zeroconf/unlink');
-      final envelope = jsonEncode(<String, Object?>{
-        'sequence': DateTime.now().millisecondsSinceEpoch.toString(),
-        'deviceid': chipId,
-        'encrypt': false,
-        'data': <String, Object?>{'unlink_proof': proof},
-      });
+      final seq = DateTime.now().millisecondsSinceEpoch.toString();
+      final innerData = <String, Object?>{'unlink_proof': proof};
+      Map<String, Object?> envelopeMap;
+      if (key.isNotEmpty) {
+        final ivB64 = ZeroconfCrypto.generateRandomIvBase64();
+        final encRes = ZeroconfCrypto.encryptZeroconfPayload(
+          deviceKey: key,
+          ivBase64: ivB64,
+          plainJson: jsonEncode(innerData),
+        );
+        if (encRes case Ok(:final value)) {
+          envelopeMap = <String, Object?>{
+            'sequence': seq,
+            'deviceid': chipId,
+            'iv': ivB64,
+            'encrypt': true,
+            'data': value,
+          };
+        } else {
+          return false;
+        }
+      } else {
+        envelopeMap = <String, Object?>{
+          'sequence': seq,
+          'deviceid': chipId,
+          'encrypt': false,
+          'data': innerData,
+        };
+      }
+      final envelope = jsonEncode(envelopeMap);
       final res = await _http
           .post(
             uri,

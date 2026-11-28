@@ -60,6 +60,8 @@ final class ProvisioningSessionController extends ChangeNotifier {
     _progress = ProvisioningProgress.initial;
     _lastFailure = null;
     _lastProvisionedSwitch = null;
+    _parsedOnboarding = null;
+    _bleCandidates = const <DiscoveredCandidate>[];
     notifyListeners();
   }
 
