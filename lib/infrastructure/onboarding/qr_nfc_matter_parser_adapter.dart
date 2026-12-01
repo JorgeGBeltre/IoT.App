@@ -89,13 +89,14 @@ final class QrNfcMatterParserAdapter implements IQrNfcRepository {
             rawValue: trimmed,
             softApSsid: apSsid,
             deviceId: devId,
-            deviceKey: uri.queryParameters['devicekey'],
           ),
         );
       }
     }
 
-    // 4. JSON Device Label QR (`{"id":"1000ae6123","uiid":32,"model":"PSC-B67-GL","devicekey":"..."}`)
+    // 4. JSON Device Label QR (`{"id":"1000ae6123","uiid":32,"model":"PSC-B67-GL"}`)
+    // Security: never accept `devicekey` from untrusted QR/NFC stickers; the key is
+    // issued by `IoT.Api` or negotiated directly with the device during pairing.
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
         final map = jsonDecode(trimmed);
@@ -111,7 +112,6 @@ final class QrNfcMatterParserAdapter implements IQrNfcRepository {
               softApSsid: apSsid,
               model: map['model']?.toString(),
               uiid: int.tryParse('${map['uiid'] ?? ''}'),
-              deviceKey: map['devicekey']?.toString(),
             ),
           );
         }

@@ -41,6 +41,8 @@ class SplashGateScreen extends StatefulWidget {
 
 class _SplashGateScreenState extends State<SplashGateScreen> {
   String? _boundToken;
+  String? _boundTenantId;
+  String? _boundUserId;
 
   @override
   void initState() {
@@ -64,19 +66,30 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
     if (widget.authController.status == AuthStatus.authenticated &&
         session != null) {
       if (_boundToken != session.token) {
+        final samePrincipal = _boundToken != null &&
+            _boundTenantId == session.tenantId &&
+            _boundUserId == session.userId;
         _boundToken = session.token;
-        widget.provisioningManager.bindAccountSession(
-          tenantId: session.tenantId,
-          userId: session.userId,
-        );
-        widget.platformFleetController.bindSession(
-          session,
-          serverOrigin: widget.authController.serverOrigin,
-          skipSignalRNegotiation: widget.skipSignalRNegotiation,
-        );
+        _boundTenantId = session.tenantId;
+        _boundUserId = session.userId;
+        if (samePrincipal) {
+          widget.platformFleetController.updateRealtimeToken(session.token);
+        } else {
+          widget.provisioningManager.bindAccountSession(
+            tenantId: session.tenantId,
+            userId: session.userId,
+          );
+          widget.platformFleetController.bindSession(
+            session,
+            serverOrigin: widget.authController.serverOrigin,
+            skipSignalRNegotiation: widget.skipSignalRNegotiation,
+          );
+        }
       }
     } else if (_boundToken != null) {
       _boundToken = null;
+      _boundTenantId = null;
+      _boundUserId = null;
       widget.provisioningManager.unbindAccountSession();
       widget.platformFleetController.unbindSession();
     }
@@ -93,6 +106,9 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
               onContinue: widget.authController.completeIntro,
             ),
           AuthStatus.unauthenticated => AuthLoginScreen(
+              authController: widget.authController,
+            ),
+          AuthStatus.passwordChangeRequired => AuthForcePasswordChangeScreen(
               authController: widget.authController,
             ),
           AuthStatus.authenticated => DashboardScreen(

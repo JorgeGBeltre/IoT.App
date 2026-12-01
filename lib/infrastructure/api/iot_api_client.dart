@@ -362,19 +362,22 @@ final class IotApiClient {
     http.Client? httpClient,
     String? initialBaseUrl,
     this.onUnauthorizedLogout,
+    this.onSessionRefreshed,
   })  : _storage = sessionStorage,
         _http = httpClient ?? http.Client(),
         _baseUrl = _normalizeBaseUrl(
           initialBaseUrl ??
-              const String.fromEnvironment(
-                'IOT_API_BASE_URL',
-                defaultValue: 'http://10.0.2.2:5000/api/v1',
-              ),
+              const String.fromEnvironment('IOT_API_BASE_URL'),
         );
+
+  static const String _releaseDefaultBaseUrl =
+      'https://api.iotplatform.local/api/v1';
+  static const String _debugDefaultBaseUrl = 'http://10.0.2.2:5000/api/v1';
 
   final ISessionStorage _storage;
   final http.Client _http;
   final void Function()? onUnauthorizedLogout;
+  final void Function(UserSession refreshed)? onSessionRefreshed;
 
   String _baseUrl;
   UserSession? _activeSession;
@@ -403,13 +406,13 @@ final class IotApiClient {
 
   static String _normalizeBaseUrl(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return 'http://10.0.2.2:5000/api/v1';
+    if (trimmed.isEmpty) {
+      return kReleaseMode ? _releaseDefaultBaseUrl : _debugDefaultBaseUrl;
+    }
     var noTrailing = trimmed.endsWith('/')
         ? trimmed.substring(0, trimmed.length - 1)
         : trimmed;
-    // Forzar HTTPS para hosts públicos: el texto plano (http) solo se admite contra
-    // loopback / LAN privada (dev y portales SoftAP). Un backend público en http
-    // expondría el login/JWT, así que se eleva a https.
+    // Forzar HTTPS siempre en `kReleaseMode` y para cualquier host público en debug.
     final parsed = Uri.tryParse(noTrailing);
     if (parsed != null &&
         parsed.scheme == 'http' &&
@@ -422,16 +425,15 @@ final class IotApiClient {
     return '$noTrailing/api/v1';
   }
 
-  /// Loopback (y rangos RFC1918 únicamente fuera de release) donde se tolera
-  /// texto plano en entorno de desarrollo. En `kReleaseMode` se exige HTTPS
-  /// para cualquier host no-loopback, evitando fugas de JWT por mDNS `.local` o Wi-Fi.
+  /// Loopback y rangos RFC1918 se admiten en texto plano únicamente fuera de release.
+  /// En `kReleaseMode` se exige HTTPS sin excepciones (incluido `10.0.2.2`).
   static bool _isPrivateHost(String host) {
+    if (kReleaseMode) {
+      return false;
+    }
     final h = host.toLowerCase();
     if (h == 'localhost' || h == '127.0.0.1' || h == '10.0.2.2' || h == '::1') {
       return true;
-    }
-    if (kReleaseMode) {
-      return false;
     }
     if (h.endsWith('.local')) return true;
     if (h.startsWith('10.') || h.startsWith('192.168.')) return true;
@@ -529,8 +531,12 @@ final class IotApiClient {
         return const Err(TransportFailure('Respuesta de sesión inválida.'));
       }
       final session = UserSession.fromJson(decoded);
-      _activeSession = session;
-      await _storage.writeSession(session);
+      if (session.mustChangePassword) {
+        _activeSession = null;
+      } else {
+        _activeSession = session;
+        await _storage.writeSession(session);
+      }
       return Ok(session);
     } on TimeoutException {
       return const Err(TimeoutFailure('Tiempo de espera agotado al iniciar sesión.'));
@@ -572,8 +578,12 @@ final class IotApiClient {
         return const Err(TransportFailure('Respuesta de registro inválida.'));
       }
       final session = UserSession.fromJson(decoded);
-      _activeSession = session;
-      await _storage.writeSession(session);
+      if (session.mustChangePassword) {
+        _activeSession = null;
+      } else {
+        _activeSession = session;
+        await _storage.writeSession(session);
+      }
       return Ok(session);
     } on TimeoutException {
       return const Err(TimeoutFailure('Tiempo de espera agotado al crear la cuenta.'));
@@ -619,6 +629,7 @@ final class IotApiClient {
       final nextSession = UserSession.fromJson(decoded);
       _activeSession = nextSession;
       await _storage.writeSession(nextSession);
+      onSessionRefreshed?.call(nextSession);
       final ok = Ok<UserSession>(nextSession);
       completer.complete(ok);
       return ok;
@@ -628,6 +639,40 @@ final class IotApiClient {
       return err;
     } finally {
       _refreshInFlight = null;
+    }
+  }
+
+  Future<Result<void>> changeTemporaryPassword({
+    required String username,
+    required String currentPassword,
+    required String newPassword,
+    String? tenantId,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'username': username.trim(),
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+        if (tenantId != null && tenantId.trim().isNotEmpty)
+          'tenantId': tenantId.trim(),
+      };
+      final res = await _http
+          .post(
+            _uri('/auth/change-temporary-password'),
+            headers: _headers(authenticated: false),
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return const Ok(null);
+      }
+      return Err(ValidationFailure(_extractErrorMessage(res)));
+    } on TimeoutException {
+      return const Err(
+        TimeoutFailure('Tiempo de espera agotado al actualizar la contraseña.'),
+      );
+    } catch (e) {
+      return Err(TransportFailure('Error de conexión: $e'));
     }
   }
 
@@ -648,13 +693,18 @@ final class IotApiClient {
 
   Future<Result<String>> requestPasswordRecovery({
     required String email,
+    String? tenantId,
   }) async {
     try {
       final res = await _http
           .post(
             _uri('/auth/forgot-password'),
             headers: _headers(authenticated: false),
-            body: jsonEncode(<String, dynamic>{'email': email.trim()}),
+            body: jsonEncode(<String, dynamic>{
+              'email': email.trim(),
+              if (tenantId != null && tenantId.trim().isNotEmpty)
+                'tenantId': tenantId.trim(),
+            }),
           )
           .timeout(const Duration(seconds: 10));
       if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -672,6 +722,7 @@ final class IotApiClient {
   Future<Result<String>> verifyRecoveryOtp({
     required String email,
     required String otpCode,
+    String? tenantId,
   }) async {
     try {
       final res = await _http
@@ -681,6 +732,8 @@ final class IotApiClient {
             body: jsonEncode(<String, dynamic>{
               'email': email.trim(),
               'otpCode': otpCode.trim(),
+              if (tenantId != null && tenantId.trim().isNotEmpty)
+                'tenantId': tenantId.trim(),
             }),
           )
           .timeout(const Duration(seconds: 10));
@@ -701,6 +754,7 @@ final class IotApiClient {
     required String email,
     required String resetToken,
     required String newPassword,
+    String? tenantId,
   }) async {
     try {
       final res = await _http
@@ -711,6 +765,8 @@ final class IotApiClient {
               'email': email.trim(),
               'resetToken': resetToken.trim(),
               'newPassword': newPassword,
+              if (tenantId != null && tenantId.trim().isNotEmpty)
+                'tenantId': tenantId.trim(),
             }),
           )
           .timeout(const Duration(seconds: 10));
@@ -961,9 +1017,17 @@ final class IotApiClient {
           envelopeMap = <String, Object?>{
             'sequence': seq,
             'deviceid': chipId,
+            'selfApikey': '00000000-0000-0000-0000-000000000000',
             'iv': ivB64,
             'encrypt': true,
             'data': value,
+            'sig': ZeroconfCrypto.computeZeroconfSigHex(
+              deviceKey: key,
+              endpointPath: '/zeroconf/unlink',
+              sequence: seq,
+              ivBase64: ivB64,
+              dataBase64: value,
+            ),
           };
         } else {
           return false;
@@ -972,6 +1036,7 @@ final class IotApiClient {
         envelopeMap = <String, Object?>{
           'sequence': seq,
           'deviceid': chipId,
+          'selfApikey': '00000000-0000-0000-0000-000000000000',
           'encrypt': false,
           'data': innerData,
         };

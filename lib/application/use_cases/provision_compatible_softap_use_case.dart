@@ -23,6 +23,10 @@ final class ProvisionCompatibleSoftApUseCase {
   final ILanSwitchRepository _lanRepository;
   final IDeviceVaultRepository _vaultRepository;
 
+  Future<Result<void>> releaseHotspotConnection() {
+    return _softApRepository.restoreHomeWifiConnection();
+  }
+
   Future<Result<SwitchDevice>> execute({
     required String softApSsid,
     String softApPassword = '12345678',

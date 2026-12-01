@@ -161,6 +161,14 @@ final class FleetSignalRService {
 
   bool get isConnected => _isConnected;
 
+  /// Updates the cached JWT access token after a background `refreshSession()`
+  /// so subsequent SignalR reconnect handshakes never reuse an expired token.
+  void updateAccessToken(String nextToken) {
+    final trimmed = nextToken.trim();
+    if (trimmed.isEmpty) return;
+    _lastToken = trimmed;
+  }
+
   Stream<RealtimePositionEvent> get onPositionUpdated => _positionCtrl.stream;
   Stream<RealtimeTelemetryEvent> get onTelemetryReceived =>
       _telemetryCtrl.stream;

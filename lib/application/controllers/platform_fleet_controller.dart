@@ -151,6 +151,11 @@ final class PlatformFleetController extends ChangeNotifier {
     );
   }
 
+  /// Updates the cached JWT on the active SignalR client after token rotation.
+  void updateRealtimeToken(String nextToken) {
+    _realtime.updateAccessToken(nextToken);
+  }
+
   Future<void> unbindSession() async {
     _cancelAllCommandTimers();
     await _realtime.disconnect();

@@ -84,6 +84,9 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (widget.provisioningManager.isBusy) {
+      widget.provisioningManager.cancelActive();
+    }
     _wifiSsidCtrl.dispose();
     _wifiPassCtrl.dispose();
     _apnCtrl.dispose();

@@ -17,6 +17,9 @@ import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
+import android.nfc.NdefMessage
+import android.nfc.NdefRecord
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -51,6 +54,11 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onDestroy() {
         cleanupHotspotBinding()
         releaseMulticastLockInternal()
@@ -58,9 +66,51 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    private fun extractNdefPayloadFromIntent(sourceIntent: Intent?): String? {
+        if (sourceIntent == null || sourceIntent.action != NfcAdapter.ACTION_NDEF_DISCOVERED) {
+            return null
+        }
+        val rawMessages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            sourceIntent.getParcelableArrayExtra(
+                NfcAdapter.EXTRA_NDEF_MESSAGES,
+                NdefMessage::class.java
+            )?.toList()
+        } else {
+            @Suppress("DEPRECATION")
+            sourceIntent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+                ?.mapNotNull { it as? NdefMessage }
+        } ?: return null
+
+        for (msg in rawMessages) {
+            for (rec in msg.records) {
+                val payload = rec.payload ?: continue
+                if (payload.isEmpty()) continue
+                if (rec.tnf == NdefRecord.TNF_WELL_KNOWN && rec.type.contentEquals(NdefRecord.RTD_URI)) {
+                    val uri = rec.toUri()?.toString()
+                    if (!uri.isNullOrBlank()) return uri
+                }
+                if (rec.tnf == NdefRecord.TNF_WELL_KNOWN && rec.type.contentEquals(NdefRecord.RTD_TEXT)) {
+                    val langLen = payload[0].toInt() and 0x3F
+                    if (payload.size > 1 + langLen) {
+                        return String(payload, 1 + langLen, payload.size - 1 - langLen, Charsets.UTF_8)
+                    }
+                }
+                return String(payload, Charsets.UTF_8)
+            }
+        }
+        return null
+    }
+
     private fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getEnvironment" -> result.success(getEnvironmentMap())
+            "consumePendingNfcPayload" -> {
+                val extracted = extractNdefPayloadFromIntent(intent)
+                if (extracted != null) {
+                    intent?.action = Intent.ACTION_MAIN
+                }
+                result.success(mapOf("payload" to extracted))
+            }
             "scanNetworks" -> {
                 val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
                 scanWifiNetworks(forceRefresh, result)

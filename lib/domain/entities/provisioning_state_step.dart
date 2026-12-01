@@ -40,6 +40,8 @@ final class ProvisioningProgress {
   final String? model;
   final String? firmwareVersion;
 
+  bool get isCompleted => stage == ProvisioningStage.completed;
+
   bool get isRunning => switch (stage) {
         ProvisioningStage.idle ||
         ProvisioningStage.completed ||

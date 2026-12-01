@@ -197,12 +197,17 @@ final class ProvisioningSessionController extends ChangeNotifier {
   Future<void> cancelActiveProvisioning() async {
     await _quickPairingUseCase.cancel();
     await _soundWaveUseCase.cancel();
+    await _softApUseCase.releaseHotspotConnection();
     _progress = const ProvisioningProgress(
       stage: ProvisioningStage.idle,
       message: 'Provisioning cancelled.',
       progressFraction: 0.0,
     );
     notifyListeners();
+  }
+
+  Future<void> releaseTemporaryHotspot() async {
+    await _softApUseCase.releaseHotspotConnection();
   }
 
   void _updateProgress(ProvisioningProgress next) {

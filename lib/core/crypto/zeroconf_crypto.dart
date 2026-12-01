@@ -81,9 +81,25 @@ final class ZeroconfCrypto {
     0x8d, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36,
   ];
 
+  static const List<int> _sha256K = <int>[
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+
   static int _rotl32(int x, int n) {
     final u = x & 0xFFFFFFFF;
     return ((u << n) | (u >>> (32 - n))) & 0xFFFFFFFF;
+  }
+
+  static int _rotr32(int x, int n) {
+    final u = x & 0xFFFFFFFF;
+    return ((u >>> n) | (u << (32 - n))) & 0xFFFFFFFF;
   }
 
   /// RFC 1321 MD5 digest (16 bytes).
@@ -159,9 +175,180 @@ final class ZeroconfCrypto {
     return out;
   }
 
-  /// Derives the 16-byte LAN key `MD5(UTF8(deviceKey))`.
+  /// Derives the 16-byte LAN key `MD5(UTF8(deviceKey.trim()))`.
   static Uint8List deriveLanKey(String deviceKey) {
-    return computeMd5(utf8.encode(deviceKey));
+    return computeMd5(utf8.encode(deviceKey.trim()));
+  }
+
+  /// FIPS 180-4 SHA-256 digest (32 bytes).
+  static Uint8List computeSha256(List<int> input) {
+    var h0 = 0x6a09e667;
+    var h1 = 0xbb67ae85;
+    var h2 = 0x3c6ef372;
+    var h3 = 0xa54ff53a;
+    var h4 = 0x510e527f;
+    var h5 = 0x9b05688c;
+    var h6 = 0x1f83d9ab;
+    var h7 = 0x5be0cd19;
+
+    final len = input.length;
+    final totalLen = (((len + 8) ~/ 64) + 1) * 64;
+    final msg = Uint8List(totalLen);
+    msg.setRange(0, len, input);
+    msg[len] = 0x80;
+
+    final bitsLen = len * 8;
+    for (var i = 0; i < 8; i++) {
+      msg[totalLen - 1 - i] = (bitsLen >>> (i * 8)) & 0xFF;
+    }
+
+    final w = Uint32List(64);
+    for (var offset = 0; offset < totalLen; offset += 64) {
+      for (var i = 0; i < 16; i++) {
+        final k = offset + i * 4;
+        w[i] = ((msg[k] << 24) |
+                (msg[k + 1] << 16) |
+                (msg[k + 2] << 8) |
+                msg[k + 3]) &
+            0xFFFFFFFF;
+      }
+      for (var i = 16; i < 64; i++) {
+        final v15 = w[i - 15] & 0xFFFFFFFF;
+        final v2 = w[i - 2] & 0xFFFFFFFF;
+        final s0 = _rotr32(v15, 7) ^ _rotr32(v15, 18) ^ (v15 >>> 3);
+        final s1 = _rotr32(v2, 17) ^ _rotr32(v2, 19) ^ (v2 >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF;
+      }
+
+      var a = h0;
+      var b = h1;
+      var c = h2;
+      var d = h3;
+      var e = h4;
+      var f = h5;
+      var g = h6;
+      var h = h7;
+
+      for (var i = 0; i < 64; i++) {
+        final s1 = _rotr32(e, 6) ^ _rotr32(e, 11) ^ _rotr32(e, 25);
+        final ch = (e & f) ^ ((~e & 0xFFFFFFFF) & g);
+        final temp1 = (h + s1 + ch + _sha256K[i] + w[i]) & 0xFFFFFFFF;
+        final s0 = _rotr32(a, 2) ^ _rotr32(a, 13) ^ _rotr32(a, 22);
+        final maj = (a & b) ^ (a & c) ^ (b & c);
+        final temp2 = (s0 + maj) & 0xFFFFFFFF;
+
+        h = g;
+        g = f;
+        f = e;
+        e = (d + temp1) & 0xFFFFFFFF;
+        d = c;
+        c = b;
+        b = a;
+        a = (temp1 + temp2) & 0xFFFFFFFF;
+      }
+
+      h0 = (h0 + a) & 0xFFFFFFFF;
+      h1 = (h1 + b) & 0xFFFFFFFF;
+      h2 = (h2 + c) & 0xFFFFFFFF;
+      h3 = (h3 + d) & 0xFFFFFFFF;
+      h4 = (h4 + e) & 0xFFFFFFFF;
+      h5 = (h5 + f) & 0xFFFFFFFF;
+      h6 = (h6 + g) & 0xFFFFFFFF;
+      h7 = (h7 + h) & 0xFFFFFFFF;
+    }
+
+    final out = Uint8List(32);
+    final words = <int>[h0, h1, h2, h3, h4, h5, h6, h7];
+    for (var i = 0; i < 8; i++) {
+      out[i * 4] = (words[i] >>> 24) & 0xFF;
+      out[i * 4 + 1] = (words[i] >>> 16) & 0xFF;
+      out[i * 4 + 2] = (words[i] >>> 8) & 0xFF;
+      out[i * 4 + 3] = words[i] & 0xFF;
+    }
+    return out;
+  }
+
+  /// RFC 2104 HMAC-SHA256 (32 bytes).
+  static Uint8List computeHmacSha256(List<int> key, List<int> message) {
+    final keyBytes = key.length > 64 ? computeSha256(key) : key;
+    final keyBlock = Uint8List(64);
+    keyBlock.setRange(0, keyBytes.length, keyBytes);
+
+    final inner = Uint8List(64 + message.length);
+    final outer = Uint8List(64 + 32);
+    for (var i = 0; i < 64; i++) {
+      inner[i] = keyBlock[i] ^ 0x36;
+      outer[i] = keyBlock[i] ^ 0x5c;
+    }
+    inner.setRange(64, inner.length, message);
+    final innerDigest = computeSha256(inner);
+    outer.setRange(64, outer.length, innerDigest);
+    return computeSha256(outer);
+  }
+
+  /// Derives the independent 256-bit Zeroconf v2 MAC key
+  /// `SHA256(UTF8("zeroconf-mac-v2:" + deviceKey.trim()))`.
+  static Uint8List deriveLanMacKey(String deviceKey) {
+    return computeSha256(utf8.encode('zeroconf-mac-v2:${deviceKey.trim()}'));
+  }
+
+  /// Normalizes Zeroconf endpoint paths to lowercase `/zeroconf/...`.
+  static String normalizeZeroconfEndpoint(String? endpoint) {
+    var raw = (endpoint == null || endpoint.trim().isEmpty)
+        ? '/zeroconf/config'
+        : endpoint.trim();
+    if (!raw.startsWith('/')) {
+      raw = raw.toLowerCase().startsWith('zeroconf/')
+          ? '/$raw'
+          : '/zeroconf/$raw';
+    }
+    return raw.toLowerCase();
+  }
+
+  /// Computes the 64-character lowercase hex HMAC-SHA256 `"sig"` over
+  /// `"{endpointLower}\n{sequenceTrimmed}\n{ivB64Trimmed}\n{dataB64Trimmed}"`.
+  static String computeZeroconfSigHex({
+    required String deviceKey,
+    required String endpointPath,
+    required String sequence,
+    required String ivBase64,
+    required String dataBase64,
+  }) {
+    final macKey = deriveLanMacKey(deviceKey);
+    final canonical =
+        '${normalizeZeroconfEndpoint(endpointPath)}\n${sequence.trim()}\n${ivBase64.trim()}\n${dataBase64.trim()}';
+    final tag = computeHmacSha256(macKey, utf8.encode(canonical));
+    final sb = StringBuffer();
+    for (final byte in tag) {
+      sb.write(byte.toRadixString(16).padLeft(2, '0'));
+    }
+    return sb.toString();
+  }
+
+  /// Constant-time verification of a Zeroconf v2 `"sig"` hex tag.
+  static bool verifyZeroconfHmac({
+    required String deviceKey,
+    required String endpointPath,
+    required String sequence,
+    required String ivBase64,
+    required String dataBase64,
+    required String providedSigHex,
+  }) {
+    final cleanSig = providedSigHex.trim().toLowerCase();
+    if (cleanSig.length != 64) return false;
+    final expected = computeZeroconfSigHex(
+      deviceKey: deviceKey,
+      endpointPath: endpointPath,
+      sequence: sequence,
+      ivBase64: ivBase64,
+      dataBase64: dataBase64,
+    );
+    var diff = cleanSig.length ^ expected.length;
+    final len = min(cleanSig.length, expected.length);
+    for (var i = 0; i < len; i++) {
+      diff |= cleanSig.codeUnitAt(i) ^ expected.codeUnitAt(i);
+    }
+    return diff == 0;
   }
 
   /// Generates a fresh 16-byte random IV encoded as Base64 (24 chars).

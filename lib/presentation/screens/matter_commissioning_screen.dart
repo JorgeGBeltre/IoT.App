@@ -75,8 +75,8 @@ class MatterCommissioningScreen extends StatelessWidget {
                 const SizedBox(height: AppTokens.spaceSm),
                 Text(
                   s.isEs
-                      ? 'Vinculación directa de hogar inteligente hacia tu red Wi-Fi de 2.4 GHz.'
-                      : 'Direct smart-home commissioning onto your 2.4 GHz Wi-Fi network.',
+                      ? 'Vinculación puenteada hacia Wi-Fi de 2.4 GHz / Bluetooth (sin Border Router Thread/PASE nativo en esta versión).'
+                      : 'Bridged commissioning onto 2.4 GHz Wi-Fi / Bluetooth (native Thread/PASE Border Router not included in this build).',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: p.textSecondary),
                 ),

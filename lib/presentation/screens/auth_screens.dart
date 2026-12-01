@@ -355,11 +355,11 @@ class _AuthRegisterScreenState extends State<AuthRegisterScreen> {
       });
       return;
     }
-    if (pass.length < 8) {
+    if (pass.length < 10) {
       setState(() {
         _validationError = es
-            ? 'La contraseña debe tener al menos 8 caracteres.'
-            : 'Password must be at least 8 characters long.';
+            ? 'La contraseña debe tener al menos 10 caracteres.'
+            : 'Password must be at least 10 characters long.';
       });
       return;
     }
@@ -454,8 +454,8 @@ class _AuthRegisterScreenState extends State<AuthRegisterScreen> {
                       obscureText: true,
                       decoration: InputDecoration(
                         labelText: es
-                            ? 'Contraseña (mínimo 8 caracteres)'
-                            : 'Password (min 8 characters)',
+                            ? 'Contraseña (mínimo 10 caracteres)'
+                            : 'Password (min 10 characters)',
                         prefixIcon: const Icon(Icons.lock_outline_rounded),
                       ),
                     ),
@@ -742,6 +742,237 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
           child: Text(es ? 'Guardar' : 'Save'),
         ),
       ],
+    );
+  }
+}
+
+/// Mandatory temporary-password rotation screen (`mustChangePassword == true`).
+class AuthForcePasswordChangeScreen extends StatefulWidget {
+  const AuthForcePasswordChangeScreen({
+    super.key,
+    required this.authController,
+  });
+
+  final AuthController authController;
+
+  @override
+  State<AuthForcePasswordChangeScreen> createState() =>
+      _AuthForcePasswordChangeScreenState();
+}
+
+class _AuthForcePasswordChangeScreenState
+    extends State<AuthForcePasswordChangeScreen> {
+  late final TextEditingController _currentPassCtrl;
+  final TextEditingController _newPassCtrl = TextEditingController();
+  final TextEditingController _confirmPassCtrl = TextEditingController();
+  bool _obscureNew = true;
+  String? _localValidationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentPassCtrl = TextEditingController(
+      text: widget.authController.pendingCurrentPassword ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _currentPassCtrl.dispose();
+    _newPassCtrl.dispose();
+    _confirmPassCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final es = UiPreferencesScope.of(context).strings.isEs;
+    final currentPass = _currentPassCtrl.text;
+    final nextPass = _newPassCtrl.text;
+    final confirmPass = _confirmPassCtrl.text;
+
+    if (currentPass.isEmpty || nextPass.length < 10) {
+      setState(() {
+        _localValidationError = es
+            ? 'La nueva contraseña debe tener al menos 10 caracteres.'
+            : 'New password must be at least 10 characters long.';
+      });
+      return;
+    }
+    if (nextPass != confirmPass) {
+      setState(() {
+        _localValidationError = es
+            ? 'Las contraseñas nuevas no coinciden.'
+            : 'New passwords do not match.';
+      });
+      return;
+    }
+    if (nextPass == currentPass) {
+      setState(() {
+        _localValidationError = es
+            ? 'Elige una contraseña distinta a la temporal.'
+            : 'Choose a password different from the temporary password.';
+      });
+      return;
+    }
+
+    setState(() => _localValidationError = null);
+    await widget.authController.completeTemporaryPasswordChange(
+      currentPassword: currentPass,
+      newPassword: nextPass,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final uiPrefs = UiPreferencesScope.of(context);
+    final es = uiPrefs.strings.isEs;
+
+    return ListenableBuilder(
+      listenable: widget.authController,
+      builder: (context, _) {
+        final busy = widget.authController.isBusy;
+        final err = _localValidationError ??
+            (widget.authController.lastError != null
+                ? PresentationLabels.sanitizeUserFacingError(
+                    widget.authController.lastError,
+                    language: uiPrefs.language,
+                  )
+                : null);
+
+        return Scaffold(
+          backgroundColor: p.pageBg,
+          appBar: AppBar(
+            title: Text(
+              es ? 'Actualizar contraseña temporal' : 'Update Temporary Password',
+            ),
+            leading: IconButton(
+              icon: const Icon(Icons.close_rounded),
+              onPressed:
+                  busy ? null : widget.authController.cancelTemporaryPasswordChange,
+            ),
+          ),
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(AppTokens.spaceXl),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Container(
+                    padding: const EdgeInsets.all(AppTokens.spaceXl),
+                    decoration: BoxDecoration(
+                      color: p.cardSurface,
+                      borderRadius: BorderRadius.circular(AppTokens.radiusLg),
+                      border: Border.all(color: p.dividerLine),
+                      boxShadow: p.cardShadows,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Text(
+                          es
+                              ? 'Por seguridad, debes cambiar tu contraseña temporal antes de continuar.'
+                              : 'For security, you must change your temporary password before continuing.',
+                          style: TextStyle(color: p.textSecondary, height: 1.4),
+                        ),
+                        const SizedBox(height: AppTokens.spaceLg),
+                        TextField(
+                          key: const Key('auth_temp_current_password_field'),
+                          controller: _currentPassCtrl,
+                          enabled: !busy,
+                          obscureText: true,
+                          decoration: InputDecoration(
+                            labelText:
+                                es ? 'Contraseña temporal' : 'Temporary password',
+                            prefixIcon: const Icon(Icons.key_rounded),
+                          ),
+                        ),
+                        const SizedBox(height: AppTokens.spaceMd),
+                        TextField(
+                          key: const Key('auth_temp_new_password_field'),
+                          controller: _newPassCtrl,
+                          enabled: !busy,
+                          obscureText: _obscureNew,
+                          decoration: InputDecoration(
+                            labelText: es
+                                ? 'Nueva contraseña (mínimo 10 caracteres)'
+                                : 'New password (min 10 characters)',
+                            prefixIcon: const Icon(Icons.lock_reset_rounded),
+                            suffixIcon: IconButton(
+                              onPressed: () =>
+                                  setState(() => _obscureNew = !_obscureNew),
+                              icon: Icon(
+                                _obscureNew
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: AppTokens.spaceMd),
+                        TextField(
+                          key: const Key('auth_temp_confirm_password_field'),
+                          controller: _confirmPassCtrl,
+                          enabled: !busy,
+                          obscureText: _obscureNew,
+                          onSubmitted: (_) => _submit(),
+                          decoration: InputDecoration(
+                            labelText: es
+                                ? 'Confirmar nueva contraseña'
+                                : 'Confirm new password',
+                            prefixIcon: const Icon(Icons.check_circle_outline),
+                          ),
+                        ),
+                        const SizedBox(height: AppTokens.spaceLg),
+                        if (err != null) ...<Widget>[
+                          Container(
+                            padding: const EdgeInsets.all(AppTokens.spaceMd),
+                            decoration: BoxDecoration(
+                              color: p.statusDangerTint,
+                              borderRadius:
+                                  BorderRadius.circular(AppTokens.radiusSm),
+                            ),
+                            child: Text(
+                              err,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: p.statusDanger,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: AppTokens.spaceMd),
+                        ],
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton(
+                            key: const Key('auth_temp_submit_btn'),
+                            onPressed: busy ? null : _submit,
+                            child: busy
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : Text(
+                                    es
+                                        ? 'Guardar y continuar'
+                                        : 'Save & Continue',
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -4,6 +4,7 @@ import '../../application/controllers/provisioning_session_controller.dart';
 import '../../application/controllers/switch_fleet_controller.dart';
 import '../../core/validators/provisioning_validators.dart';
 import '../../domain/entities/provisioning_mode.dart';
+import '../../domain/entities/provisioning_state_step.dart';
 import '../l10n/app_strings.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
@@ -85,6 +86,10 @@ class _CompatibleApPairScreenState extends State<CompatibleApPairScreen> {
 
   @override
   void dispose() {
+    if (widget.sessionController.progress.stage !=
+        ProvisioningStage.completed) {
+      widget.sessionController.releaseTemporaryHotspot();
+    }
     _softApSsidCtrl.dispose();
     _softApPwdCtrl.dispose();
     _gatewayIpCtrl.dispose();

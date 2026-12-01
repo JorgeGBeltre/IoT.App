@@ -148,6 +148,15 @@ class _SceneEditorScreenState extends State<SceneEditorScreen> {
                   onSelectionChanged: (sel) =>
                       setState(() => _trigger = sel.first),
                 ),
+                if (_trigger == SceneTriggerType.nfcTag) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceSm),
+                  Text(
+                    s.isEs
+                        ? 'Modo lectura en primer plano: acerca la etiqueta NFC con la aplicación abierta para ejecutar la escena en red local.'
+                        : 'Foreground scan mode: tap the NFC tag while the app is open to run this scene on your local network.',
+                    style: TextStyle(fontSize: 12, color: p.textSecondary),
+                  ),
+                ],
               ],
             ),
           ),

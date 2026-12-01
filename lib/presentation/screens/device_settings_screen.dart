@@ -4406,7 +4406,9 @@ class SmartSceneSetTriggerScreen extends StatelessWidget {
       (
         keyId: 'sunrise_sunset',
         title: isEs ? 'Amanecer/Atardecer' : 'Sunrise/Sunset',
-        subtitle: isEs ? 'ej., al amanecer' : 'e.g., at sunrise',
+        subtitle: isEs
+            ? 'Próximamente (no disponible en el servidor actual)'
+            : 'Coming soon (not supported by current server)',
         icon: Icons.wb_twilight_rounded,
         iconColor: const Color(0xFFF59E0B),
         badgeBg: const Color(0xFFFEF3C7),
@@ -4415,8 +4417,8 @@ class SmartSceneSetTriggerScreen extends StatelessWidget {
         keyId: 'smart_device',
         title: isEs ? 'Dispositivo inteligente' : 'Smart Device',
         subtitle: isEs
-            ? 'ej., cuando se abre la puerta'
-            : 'e.g., when the door opens',
+            ? 'Próximamente (no disponible en el servidor actual)'
+            : 'Coming soon (not supported by current server)',
         icon: Icons.dns_rounded,
         iconColor: const Color(0xFF10B981),
         badgeBg: const Color(0xFFD1FAE5),
@@ -4453,13 +4455,19 @@ class SmartSceneSetTriggerScreen extends StatelessWidget {
         separatorBuilder: (_, __) => const SizedBox(height: 14),
         itemBuilder: (ctx, idx) {
           final opt = options[idx];
-          return Material(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(14),
-            child: InkWell(
-              key: Key('smart_scene_trigger_${opt.keyId}'),
+          final unsupported =
+              opt.keyId == 'sunrise_sunset' || opt.keyId == 'smart_device';
+          return Opacity(
+            opacity: unsupported ? 0.58 : 1.0,
+            child: Material(
+              color: cardBg,
               borderRadius: BorderRadius.circular(14),
-              onTap: () => Navigator.of(context).pop(opt.title),
+              child: InkWell(
+                key: Key('smart_scene_trigger_${opt.keyId}'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: unsupported
+                    ? null
+                    : () => Navigator.of(context).pop(opt.title),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
@@ -4519,8 +4527,9 @@ class SmartSceneSetTriggerScreen extends StatelessWidget {
                 ),
               ),
             ),
-          );
-        },
+          ),
+        );
+      },
       ),
     );
   }

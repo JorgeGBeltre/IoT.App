@@ -44,6 +44,20 @@ void main() {
       expect(res.valueOrNull!.uiid, 32);
       expect(res.valueOrNull!.model, 'PSC-B67-GL');
     });
+
+    test('Strips untrusted devicekey from SoftAP URL and JSON QR payloads', () {
+      final urlRes = parser.parsePayload(
+        'https://iotplatform.local/add-ap-device?ssid=IOT-1000ae6123&devicekey=00000000-0000-0000-0000-000000000001',
+      );
+      expect(urlRes.isOk, isTrue);
+      expect(urlRes.valueOrNull!.deviceKey, isNull);
+
+      final jsonRes = parser.parsePayload(
+        '{"id":"1000ae6123","uiid":32,"model":"PSC-B67-GL","devicekey":"00000000-0000-0000-0000-000000000001"}',
+      );
+      expect(jsonRes.isOk, isTrue);
+      expect(jsonRes.valueOrNull!.deviceKey, isNull);
+    });
   });
 }
 

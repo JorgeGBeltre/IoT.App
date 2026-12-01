@@ -210,7 +210,9 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
             break;
           }
 
-          if (hostIp == null || hostIp.isEmpty) continue;
+          if (hostIp == null || hostIp.isEmpty || !_isPrivateLanHost(hostIp)) {
+            continue;
+          }
 
           final id = txtMap['id'] ?? _extractIdFromPtr(ptr.domainName);
           if (id == null || id.isEmpty) continue;
@@ -232,9 +234,15 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
               if (dec case Ok(:final value)) {
                 stateJson = _tryDecodeMap(value);
               }
-            } else if (!encrypted) {
+            } else if (!encrypted && knownKey.isEmpty) {
               stateJson = _tryDecodeMap(rawData);
             }
+          }
+
+          // Security: never let unauthenticated mDNS advertisements overwrite or bind
+          // `hostIp:port` for an already keyed device unless ciphertext decrypted with `knownKey`.
+          if (knownKey.isNotEmpty && (!encrypted || stateJson == null)) {
+            continue;
           }
 
           if (stateJson != null) {
@@ -269,21 +277,35 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
 
       final udpCandidates = await udpFuture;
       for (final c in udpCandidates) {
-        discovered.putIfAbsent(c.id, () {
-          final base = SwitchDevice(
-            deviceId: c.id,
-            name: c.displayName,
-            hostIp: c.ipAddress ?? '',
-            port: c.port ?? 8081,
-            model: c.model ?? 'Relay-Wifi',
-            channelCount: c.inspection?.channelCount ?? 1,
-            firmwareVersion: c.firmwareVersion ?? '0.0.9',
-            deviceKey: knownKeysByDeviceId[c.id] ?? '',
-            onlineLan: true,
-          );
-          final udpMap = _latestUdpPayloadsById[c.id];
-          return udpMap != null ? _applyInfoJson(base, udpMap) : base;
-        });
+        if (discovered.containsKey(c.id)) continue;
+        final candidateIp = (c.ipAddress ?? '').trim();
+        if (candidateIp.isEmpty || !_isPrivateLanHost(candidateIp)) continue;
+
+        final knownKey = knownKeysByDeviceId[c.id] ?? '';
+        final base = SwitchDevice(
+          deviceId: c.id,
+          name: c.displayName,
+          hostIp: candidateIp,
+          port: c.port ?? 8081,
+          model: c.model ?? 'Relay-Wifi',
+          channelCount: c.inspection?.channelCount ?? 1,
+          firmwareVersion: c.firmwareVersion ?? '0.0.9',
+          deviceKey: knownKey,
+          encryptedLan: knownKey.isNotEmpty,
+          onlineLan: true,
+        );
+
+        if (knownKey.isNotEmpty) {
+          // Verify paired device identity over authenticated Zeroconf before trusting UDP IP:port.
+          final verified = await fetchSwitchInfo(base);
+          if (verified case Ok(:final value)) {
+            discovered[c.id] = value;
+          }
+          continue;
+        }
+
+        final udpMap = _latestUdpPayloadsById[c.id];
+        discovered[c.id] = udpMap != null ? _applyInfoJson(base, udpMap) : base;
       }
 
       return Ok(discovered.values.toList());
@@ -516,6 +538,7 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     final useEncryption =
         device.hasDeviceKey && (device.encryptedLan || device.hasDeviceKey);
 
+    const redactedSelfApiKey = '00000000-0000-0000-0000-000000000000';
     Map<String, dynamic> requestEnvelope;
     if (useEncryption) {
       final ivB64 = ZeroconfCrypto.generateRandomIvBase64();
@@ -527,19 +550,28 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
       if (encRes case Err(:final failure)) {
         return Err(failure);
       }
+      final cipherB64 = encRes.valueOrNull!;
+      final sigHex = ZeroconfCrypto.computeZeroconfSigHex(
+        deviceKey: device.deviceKey,
+        endpointPath: endpoint,
+        sequence: sequenceStr,
+        ivBase64: ivB64,
+        dataBase64: cipherB64,
+      );
       requestEnvelope = <String, dynamic>{
         'sequence': sequenceStr,
         'deviceid': device.deviceId,
-        'selfApikey': device.selfApiKey,
+        'selfApikey': redactedSelfApiKey,
         'iv': ivB64,
         'encrypt': true,
-        'data': encRes.valueOrNull!,
+        'data': cipherB64,
+        'sig': sigHex,
       };
     } else {
       requestEnvelope = <String, dynamic>{
         'sequence': sequenceStr,
         'deviceid': device.deviceId,
-        'selfApikey': device.selfApiKey,
+        'selfApikey': redactedSelfApiKey,
         'encrypt': false,
         'data': innerPayload,
       };
@@ -592,6 +624,23 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
           rawDataField is String &&
           rawDataField.isNotEmpty) {
         final respIv = respMap['iv']?.toString() ?? '';
+        final respSig = respMap['sig']?.toString().trim() ?? '';
+        if (respSig.isNotEmpty) {
+          final respSeq = respMap['sequence']?.toString() ?? sequenceStr;
+          final macValid = ZeroconfCrypto.verifyZeroconfHmac(
+            deviceKey: device.deviceKey,
+            endpointPath: endpoint,
+            sequence: respSeq,
+            ivBase64: respIv,
+            dataBase64: rawDataField,
+            providedSigHex: respSig,
+          );
+          if (!macValid) {
+            return const Err(
+              CryptoFailure('Invalid Zeroconf HMAC signature from switch.'),
+            );
+          }
+        }
         final decRes = ZeroconfCrypto.decryptZeroconfPayload(
           deviceKey: device.deviceKey,
           ivBase64: respIv,
@@ -831,9 +880,7 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
   static bool _isPrivateLanHost(String rawHost) {
     final host = rawHost.trim().toLowerCase();
     if (host.isEmpty) return false;
-    if (host == 'localhost' ||
-        host.endsWith('.local') ||
-        host.endsWith('.local.')) {
+    if (!kReleaseMode && (host == 'localhost' || host == '127.0.0.1')) {
       return true;
     }
     final parts = host.split('.');
@@ -846,10 +893,9 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     }
     final a = octets[0];
     final b = octets[1];
-    if (a == 10 || a == 127) return true;
+    if (a == 10) return true;
     if (a == 192 && b == 168) return true;
     if (a == 172 && b >= 16 && b <= 31) return true;
-    if (a == 169 && b == 254) return true;
     return false;
   }
 }

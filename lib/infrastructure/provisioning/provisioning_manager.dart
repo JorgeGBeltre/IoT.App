@@ -1915,6 +1915,7 @@ final class ProvisioningManager extends ChangeNotifier {
     for (final s in _strategiesByMethod.values) {
       await s.cancel();
     }
+    await _wifiScanner.disconnectHotspot();
     _sessionInFlight = false;
     _discoveryInFlight = false;
     _isDiscoveringDevices = false;

@@ -46,20 +46,25 @@ void main() {
   late final AuthController authController;
   late final SwitchFleetController fleetController;
   late final ProvisioningSessionController sessionController;
+  final realtimeService = FleetSignalRService();
   final apiClient = IotApiClient(
     sessionStorage: sessionStorage,
     onUnauthorizedLogout: () => authController.handleForcedUnauthorized(),
+    onSessionRefreshed: (refreshed) {
+      authController.handleSessionRefreshed(refreshed);
+      realtimeService.updateAccessToken(refreshed.token);
+    },
   );
   authController = AuthController(
     apiClient: apiClient,
     sessionStorage: sessionStorage,
-    // Al cerrar sesión o recibir 401 definitivo, borrar el vault local de equipos,
-    // limpiar memoria en SwitchFleetController y desvincular credenciales Wi-Fi.
+    // Al cerrar sesión o recibir 401 definitivo, desvincular el espacio de nombres
+    // en memoria sin destruir el vault cifrado por cuenta (`wipeStoredVault: false`).
     onLogout: () async {
       fleetController.clearSessionState();
       sessionController.resetSession();
-      await vaultRepo.wipeAll();
-      await wifiCredentialStore.unbindAccountSession(wipeStoredVault: true);
+      vaultRepo.bindNamespace(null);
+      await wifiCredentialStore.unbindAccountSession(wipeStoredVault: false);
     },
   );
   authController.addListener(() {
@@ -70,7 +75,6 @@ void main() {
           : null,
     );
   });
-  final realtimeService = FleetSignalRService();
 
   final quickPairingUseCase = ProvisionQuickPairingUseCase(
     bleRepository: bleRepo,

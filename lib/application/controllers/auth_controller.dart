@@ -9,11 +9,12 @@ enum AuthStatus {
   initializing,
   introRequired,
   unauthenticated,
+  passwordChangeRequired,
   authenticated,
 }
 
 /// Manages user session lifecycle, intro gate, login, account registration,
-/// password recovery, and secure logout against `IoT.Api`.
+/// password recovery, temporary password rotation, and secure logout against `IoT.Api`.
 final class AuthController extends ChangeNotifier {
   AuthController({
     required IotApiClient apiClient,
@@ -26,14 +27,17 @@ final class AuthController extends ChangeNotifier {
   final IotApiClient _apiClient;
   final ISessionStorage _storage;
 
-  /// Limpieza adicional al cerrar sesión explícitamente (p. ej. borrar el vault
-  /// local de equipos y las credenciales Wi-Fi de la cuenta saliente).
+  /// Limpieza en memoria al cerrar sesión (desvincular sesión activa sin destruir
+  /// los datos cifrados por cuenta persistidos en el dispositivo).
   final Future<void> Function()? _onLogout;
 
   AuthStatus _status = AuthStatus.initializing;
   UserSession? _session;
   bool _isBusy = false;
   AppFailure? _lastError;
+  String? _pendingUsername;
+  String? _pendingCurrentPassword;
+  String? _pendingTenantId;
 
   AuthStatus get status => _status;
   UserSession? get session => _session;
@@ -41,6 +45,18 @@ final class AuthController extends ChangeNotifier {
   AppFailure? get lastError => _lastError;
   String get apiBaseUrl => _apiClient.baseUrl;
   String get serverOrigin => _apiClient.serverOrigin;
+  String? get pendingUsername => _pendingUsername;
+  String? get pendingCurrentPassword => _pendingCurrentPassword;
+  String? get pendingTenantId => _pendingTenantId;
+
+  void handleSessionRefreshed(UserSession nextSession) {
+    _session = nextSession;
+    if (_status != AuthStatus.authenticated &&
+        !nextSession.mustChangePassword) {
+      _status = AuthStatus.authenticated;
+    }
+    notifyListeners();
+  }
 
   void clearError() {
     if (_lastError == null) return;
@@ -100,6 +116,7 @@ final class AuthController extends ChangeNotifier {
   Future<Result<UserSession>> login({
     required String usernameOrEmail,
     required String password,
+    String? tenantId,
   }) async {
     _isBusy = true;
     _lastError = null;
@@ -108,18 +125,100 @@ final class AuthController extends ChangeNotifier {
     final res = await _apiClient.login(
       usernameOrEmail: usernameOrEmail,
       password: password,
+      tenantId: tenantId,
     );
 
     _isBusy = false;
     res.fold(
       onOk: (s) {
+        if (s.mustChangePassword) {
+          _pendingUsername =
+              s.username.isNotEmpty ? s.username : usernameOrEmail.trim();
+          _pendingCurrentPassword = password;
+          _pendingTenantId = s.tenantId.isNotEmpty ? s.tenantId : tenantId;
+          _session = null;
+          _status = AuthStatus.passwordChangeRequired;
+        } else {
+          _pendingUsername = null;
+          _pendingCurrentPassword = null;
+          _pendingTenantId = null;
+          _session = s;
+          _status = AuthStatus.authenticated;
+        }
+      },
+      onErr: (f) => _lastError = f,
+    );
+    notifyListeners();
+    return res;
+  }
+
+  Future<Result<UserSession>> completeTemporaryPasswordChange({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final username = (_pendingUsername ?? '').trim();
+    if (username.isEmpty) {
+      const err = ValidationFailure(
+        'La sesión temporal expiró. Vuelve a iniciar sesión.',
+      );
+      _lastError = err;
+      _status = AuthStatus.unauthenticated;
+      notifyListeners();
+      return const Err(err);
+    }
+    if (newPassword.length < 10) {
+      const err = ValidationFailure(
+        'La nueva contraseña debe tener al menos 10 caracteres.',
+      );
+      _lastError = err;
+      notifyListeners();
+      return const Err(err);
+    }
+
+    _isBusy = true;
+    _lastError = null;
+    notifyListeners();
+
+    final changeRes = await _apiClient.changeTemporaryPassword(
+      username: username,
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+      tenantId: _pendingTenantId,
+    );
+    if (changeRes case Err(:final failure)) {
+      _isBusy = false;
+      _lastError = failure;
+      notifyListeners();
+      return Err(failure);
+    }
+
+    final loginRes = await _apiClient.login(
+      usernameOrEmail: username,
+      password: newPassword,
+      tenantId: _pendingTenantId,
+    );
+    _isBusy = false;
+    loginRes.fold(
+      onOk: (s) {
+        _pendingUsername = null;
+        _pendingCurrentPassword = null;
+        _pendingTenantId = null;
         _session = s;
         _status = AuthStatus.authenticated;
       },
       onErr: (f) => _lastError = f,
     );
     notifyListeners();
-    return res;
+    return loginRes;
+  }
+
+  void cancelTemporaryPasswordChange() {
+    _pendingUsername = null;
+    _pendingCurrentPassword = null;
+    _pendingTenantId = null;
+    _lastError = null;
+    _status = AuthStatus.unauthenticated;
+    notifyListeners();
   }
 
   Future<Result<UserSession>> register({
@@ -151,11 +250,17 @@ final class AuthController extends ChangeNotifier {
     return res;
   }
 
-  Future<Result<String>> requestPasswordRecovery(String email) async {
+  Future<Result<String>> requestPasswordRecovery(
+    String email, {
+    String? tenantId,
+  }) async {
     _isBusy = true;
     _lastError = null;
     notifyListeners();
-    final res = await _apiClient.requestPasswordRecovery(email: email);
+    final res = await _apiClient.requestPasswordRecovery(
+      email: email,
+      tenantId: tenantId,
+    );
     _isBusy = false;
     if (res case Err(:final failure)) _lastError = failure;
     notifyListeners();
@@ -166,7 +271,17 @@ final class AuthController extends ChangeNotifier {
     required String email,
     required String otpCode,
     required String newPassword,
+    String? tenantId,
   }) async {
+    if (newPassword.length < 10) {
+      const err = ValidationFailure(
+        'La nueva contraseña debe tener al menos 10 caracteres.',
+      );
+      _lastError = err;
+      notifyListeners();
+      return const Err(err);
+    }
+
     _isBusy = true;
     _lastError = null;
     notifyListeners();
@@ -174,6 +289,7 @@ final class AuthController extends ChangeNotifier {
     final verifyRes = await _apiClient.verifyRecoveryOtp(
       email: email,
       otpCode: otpCode,
+      tenantId: tenantId,
     );
     if (verifyRes case Err(:final failure)) {
       _isBusy = false;
@@ -186,6 +302,7 @@ final class AuthController extends ChangeNotifier {
       email: email,
       resetToken: verifyRes.valueOrNull!,
       newPassword: newPassword,
+      tenantId: tenantId,
     );
     _isBusy = false;
     if (resetRes case Err(:final failure)) _lastError = failure;
