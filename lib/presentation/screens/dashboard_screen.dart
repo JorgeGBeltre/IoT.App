@@ -12,6 +12,7 @@ import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
 import '../widgets/display_as_catalog.dart';
+import '../widgets/liquid_crystal_surface.dart';
 import '../widgets/switch_device_card.dart';
 import 'fleet_map_screen.dart';
 import 'home_search_screen.dart';
@@ -162,6 +163,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
         return Scaffold(
           appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            flexibleSpace: LiquidCrystalChrome(
+              border: Border(
+                bottom: BorderSide(color: p.crystalRimBorderColor),
+              ),
+              showShadow: false,
+              child: const SizedBox.expand(),
+            ),
             centerTitle: false,
             titleSpacing: AppTokens.spaceLg,
             title: Row(
@@ -309,37 +318,39 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ],
           ),
-          body: IndexedStack(
-            index: _activeTab,
-            children: <Widget>[
-              _isPlatformMode
-                  ? _buildPlatformHomeTab(
-                      context,
-                      widget.platformFleetController!.devices,
-                    )
-                  : _buildStandaloneHomeTab(
-                      context,
-                      widget.fleetController.switches,
-                    ),
-              SceneHomeScreen(fleetController: widget.fleetController),
-              _isPlatformMode
-                  ? FleetMapScreen(
-                      platformFleetController: widget.platformFleetController!,
-                      localFleetController: widget.fleetController,
-                      initialSelectedDeviceId: _mapSelectedDeviceId,
-                      offlineTiles: widget.offlineMapTiles,
-                    )
-                  : SmartCenterScreen(fleetController: widget.fleetController),
-              _buildActivityTab(context),
-              ProfileCenterScreen(
-                fleetController: widget.fleetController,
-                sessionController: widget.sessionController,
-                onProvisioned: _onAnyDeviceProvisioned,
-                authController: widget.authController,
-                platformFleetController: widget.platformFleetController,
-                provisioningManager: widget.provisioningManager,
-              ),
-            ],
+          body: LiquidCrystalAmbientBackground(
+            child: IndexedStack(
+              index: _activeTab,
+              children: <Widget>[
+                _isPlatformMode
+                    ? _buildPlatformHomeTab(
+                        context,
+                        widget.platformFleetController!.devices,
+                      )
+                    : _buildStandaloneHomeTab(
+                        context,
+                        widget.fleetController.switches,
+                      ),
+                SceneHomeScreen(fleetController: widget.fleetController),
+                _isPlatformMode
+                    ? FleetMapScreen(
+                        platformFleetController: widget.platformFleetController!,
+                        localFleetController: widget.fleetController,
+                        initialSelectedDeviceId: _mapSelectedDeviceId,
+                        offlineTiles: widget.offlineMapTiles,
+                      )
+                    : SmartCenterScreen(fleetController: widget.fleetController),
+                _buildActivityTab(context),
+                ProfileCenterScreen(
+                  fleetController: widget.fleetController,
+                  sessionController: widget.sessionController,
+                  onProvisioned: _onAnyDeviceProvisioned,
+                  authController: widget.authController,
+                  platformFleetController: widget.platformFleetController,
+                  provisioningManager: widget.provisioningManager,
+                ),
+              ],
+            ),
           ),
           bottomNavigationBar: _UnifiedFiveTabBar(
             activeTab: _activeTab,
@@ -435,7 +446,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             decoration: BoxDecoration(
               gradient: p.brandGradient,
               borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-              boxShadow: p.cardShadows,
+              border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+              boxShadow: p.crystalShadows,
             ),
             child: Row(
               children: <Widget>[
@@ -908,26 +920,10 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
           '${es ? "Nivel" : "Level"} ${device.tankLevelPercent!.toStringAsFixed(0)}%';
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        border: Border.all(
-          color: p.isDark
-              ? p.dividerLine
-              : p.dividerLine.withValues(alpha: 0.55),
-        ),
-        boxShadow: p.cardShadows,
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(AppTokens.spaceLg),
-            child: Row(
+    return LiquidCrystalCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(AppTokens.spaceLg),
+      child: Row(
               children: <Widget>[
                 if (isPureSwitch &&
                     device.displayAs.trim().isNotEmpty &&
@@ -1108,9 +1104,6 @@ class _PlatformDeviceHomeCard extends StatelessWidget {
                   Icon(Icons.chevron_right_rounded, color: p.textHint),
               ],
             ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1137,10 +1130,10 @@ class _FilterChipPill extends StatelessWidget {
         duration: const Duration(milliseconds: 140),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
-          color: selected ? p.brandPrimary : p.cardSurface,
+          color: selected ? p.brandPrimary : p.crystalSubtleFill,
           borderRadius: BorderRadius.circular(AppTokens.radiusPill),
           border: Border.all(
-            color: selected ? p.brandPrimary : p.dividerLine,
+            color: selected ? p.brandPrimary : p.crystalRimBorderColor,
           ),
         ),
         child: Text(
@@ -1174,12 +1167,8 @@ class _UnifiedFiveTabBar extends StatelessWidget {
     final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        border: Border(top: BorderSide(color: p.dividerLine)),
-        boxShadow: p.cardShadows,
-      ),
+    return LiquidCrystalChrome(
+      border: Border(top: BorderSide(color: p.crystalRimBorderColor)),
       child: SafeArea(
         top: false,
         child: SizedBox(

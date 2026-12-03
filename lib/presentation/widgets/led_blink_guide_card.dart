@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../domain/entities/provisioning_mode.dart';
 import '../l10n/app_strings.dart';
 import '../theme/app_tokens.dart';
+import 'liquid_crystal_surface.dart';
 
 /// Displays an animated status indicator rhythm
 /// (`2 short blinks + pause` for Quick Pairing vs `rapid continuous` for Wi-Fi Hotspot).
@@ -63,16 +64,12 @@ class _LedBlinkGuideCardState extends State<LedBlinkGuideCard> {
     final p = context.palette;
     final s = UiPreferencesScope.of(context).strings;
 
-    return Container(
+    return LiquidCrystalCard(
       padding: const EdgeInsets.all(AppTokens.spaceLg),
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusMd),
-        border: Border.all(
-          color: p.isDark ? p.dividerLine : p.brandPrimary.withValues(alpha: 0.22),
-        ),
-        boxShadow: p.cardShadows,
-      ),
+      borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+      borderColor: p.isDark
+          ? p.crystalRimBorderColor
+          : p.brandPrimary.withValues(alpha: 0.24),
       child: Row(
         children: <Widget>[
           Container(

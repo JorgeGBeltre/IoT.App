@@ -125,6 +125,91 @@ final class IotAppPalette extends ThemeExtension<IotAppPalette> {
         ),
       ];
 
+  // ---------------------------------------------------------------------------
+  // Derived Liquid Crystal optical tokens (preserving 100% of base palette)
+  // ---------------------------------------------------------------------------
+
+  /// Tier 2 optical chrome fill (`AppBar`, bottom navigation bar, map HUDs).
+  Color get crystalChromeFill =>
+      cardSurface.withValues(alpha: isDark ? 0.74 : 0.76);
+
+  /// Tier 2 modal/sheet/dialog translucent fill with high text legibility.
+  Color get crystalOverlayFill =>
+      cardSurface.withValues(alpha: isDark ? 0.84 : 0.86);
+
+  /// Tier 3 scroll-safe card fill (`60/120 fps` without per-row blur).
+  Color get crystalCardFill =>
+      cardSurface.withValues(alpha: isDark ? 0.86 : 0.88);
+
+  /// Sculpted translucent pill/input/chip fill.
+  Color get crystalSubtleFill =>
+      elevatedInput.withValues(alpha: isDark ? 0.82 : 0.84);
+
+  /// Crisp 1px perimeter border for crystal surfaces.
+  Color get crystalRimBorderColor => isDark
+      ? Colors.white.withValues(alpha: 0.10)
+      : dividerLine.withValues(alpha: 0.82);
+
+  /// Top-edge inner specular highlight simulating cut liquid crystal.
+  Color get crystalTopHighlightColor => Colors.white.withValues(
+        alpha: isDark ? 0.16 : 0.92,
+      );
+
+  /// Subtle diagonal refractive sheen across crystal surfaces.
+  LinearGradient get crystalSheenGradient => LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: isDark
+            ? <Color>[
+                Colors.white.withValues(alpha: 0.065),
+                brandPrimary.withValues(alpha: 0.05),
+                cardSurface.withValues(alpha: 0.01),
+              ]
+            : <Color>[
+                Colors.white.withValues(alpha: 0.62),
+                brandTintFill.withValues(alpha: 0.24),
+                Colors.white.withValues(alpha: 0.04),
+              ],
+        stops: const <double>[0.0, 0.48, 1.0],
+      );
+
+  /// Directional specular border gradient (`topLeft -> bottomRight`).
+  LinearGradient get crystalSpecularBorderGradient => LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: isDark
+            ? <Color>[
+                Colors.white.withValues(alpha: 0.18),
+                brandGradientEnd.withValues(alpha: 0.08),
+              ]
+            : <Color>[
+                Colors.white.withValues(alpha: 0.90),
+                dividerLine.withValues(alpha: 0.65),
+              ],
+      );
+
+  /// Ambient radial aura colors painted behind floating chrome on `pageBg`.
+  ({Color primaryAura, Color cyanAura}) get crystalAmbientAuraColors => (
+        primaryAura: brandPrimary.withValues(alpha: isDark ? 0.09 : 0.065),
+        cyanAura: AppTokens.brandCyan.withValues(alpha: isDark ? 0.065 : 0.05),
+      );
+
+  /// Multi-layered soft refractive elevation shadows.
+  List<BoxShadow> get crystalShadows => <BoxShadow>[
+        BoxShadow(
+          color: isDark
+              ? Colors.black.withValues(alpha: 0.34)
+              : brandPrimary.withValues(alpha: 0.055),
+          blurRadius: 24,
+          offset: const Offset(0, 8),
+        ),
+        BoxShadow(
+          color: cardShadowColor,
+          blurRadius: 8,
+          offset: const Offset(0, 2),
+        ),
+      ];
+
   @override
   IotAppPalette copyWith({
     bool? isDark,

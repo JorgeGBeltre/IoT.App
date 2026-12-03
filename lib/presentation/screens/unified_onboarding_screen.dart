@@ -11,6 +11,7 @@ import '../../infrastructure/provisioning/provisioning_manager.dart';
 import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/liquid_crystal_surface.dart';
 
 /// Unified intelligent device onboarding screen for `IoT.App`:
 /// - Automatically discovers nearby devices and inspects their verifiable configuration state.
@@ -691,10 +692,12 @@ class _UnifiedOnboardingScreenState extends State<UnifiedOnboardingScreen>
                 ),
             ],
           ),
-          body: SafeArea(
-            child: _runningFlow
-                ? _buildLiveStageView(context, stage, lang)
-                : _buildSmartConfigurationForm(context, lang, rooms),
+          body: LiquidCrystalAmbientBackground(
+            child: SafeArea(
+              child: _runningFlow
+                  ? _buildLiveStageView(context, stage, lang)
+                  : _buildSmartConfigurationForm(context, lang, rooms),
+            ),
           ),
         );
       },

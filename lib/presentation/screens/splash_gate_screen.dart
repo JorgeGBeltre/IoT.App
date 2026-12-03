@@ -7,6 +7,7 @@ import '../../application/controllers/switch_fleet_controller.dart';
 import '../../infrastructure/provisioning/provisioning_manager.dart';
 import '../l10n/app_strings.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/liquid_crystal_surface.dart';
 import 'auth_screens.dart';
 import 'dashboard_screen.dart';
 
@@ -135,7 +136,8 @@ class _SplashLoadingView extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: p.pageBg,
-      body: Center(
+      body: LiquidCrystalAmbientBackground(
+        child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -173,6 +175,7 @@ class _SplashLoadingView extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -247,7 +250,8 @@ class _OnboardingIntroScreenState extends State<OnboardingIntroScreen> {
           ),
         ],
       ),
-      body: SafeArea(
+      body: LiquidCrystalAmbientBackground(
+        child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(AppTokens.spaceXl),
           child: Column(
@@ -342,6 +346,7 @@ class _OnboardingIntroScreenState extends State<OnboardingIntroScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

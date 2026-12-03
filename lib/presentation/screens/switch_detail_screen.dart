@@ -14,6 +14,7 @@ import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
 import '../widgets/display_as_catalog.dart';
+import '../widgets/liquid_crystal_surface.dart';
 import '../widgets/power_telemetry_strip.dart';
 import 'device_settings_screen.dart';
 import 'power_statistics_screen.dart';
@@ -193,10 +194,7 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
 
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: p.cardSurface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (ctx) {
         Widget row(String label, String value, {bool mono = false}) {
           return Padding(
@@ -228,8 +226,10 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
           );
         }
 
-        return SafeArea(
-          child: Padding(
+        return LiquidCrystalSheet(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          child: SafeArea(
+            child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -317,6 +317,7 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
                   row(isEs ? 'Dirección IP local' : 'Local IP', ipLabel, mono: true),
               ],
             ),
+          ),
           ),
         );
       },
@@ -675,7 +676,7 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
                             // Central Double-Layered Physical Rocker Squircle Stage
                             Padding(
                               padding: const EdgeInsets.symmetric(
-                                vertical: AppTokens.space2xl,
+                                vertical: AppTokens.spaceLg,
                               ),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
@@ -811,10 +812,27 @@ class _SwitchDetailScreenState extends State<SwitchDetailScreen> {
                               ),
                             ),
 
-                            // Flat Bottom Action Dock (Auto, Schedule, Timer, Loop + Multi-CH)
-                            Padding(
-                              padding: const EdgeInsets.only(
+                            // Liquid Crystal Floating Bottom Action Dock (Auto, Schedule, Timer, Loop + Multi-CH)
+                            Container(
+                              margin: const EdgeInsets.only(
                                 bottom: AppTokens.spaceSm,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppTokens.spaceXs,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isDarkSurface
+                                    ? Colors.white.withValues(alpha: 0.06)
+                                    : p.crystalCardFill,
+                                borderRadius: BorderRadius.circular(
+                                  AppTokens.radiusLg,
+                                ),
+                                border: Border.all(
+                                  color: isDarkSurface
+                                      ? Colors.white.withValues(alpha: 0.12)
+                                      : p.crystalRimBorderColor,
+                                ),
                               ),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,

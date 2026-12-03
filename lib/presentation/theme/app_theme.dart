@@ -30,9 +30,10 @@ final class AppTheme {
       extensions: <ThemeExtension<dynamic>>[p],
       dividerColor: p.dividerLine,
       appBarTheme: AppBarTheme(
-        backgroundColor: p.pageBg,
+        backgroundColor: p.crystalChromeFill,
         foregroundColor: p.textPrimary,
         surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
         elevation: 0,
         centerTitle: true,
         titleTextStyle: TextStyle(
@@ -42,20 +43,33 @@ final class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        color: p.cardSurface,
+        color: p.crystalCardFill,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-          side: BorderSide(
-            color: p.isDark ? p.dividerLine : p.dividerLine.withValues(alpha: 0.55),
-          ),
+          side: BorderSide(color: p.crystalRimBorderColor),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: p.crystalOverlayFill,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(color: p.crystalRimBorderColor),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: p.crystalOverlayFill,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: p.elevatedInput,
+        fillColor: p.crystalSubtleFill,
         hintStyle: TextStyle(color: p.textHint, fontSize: 14),
         labelStyle: TextStyle(color: p.textSecondary, fontSize: 14),
         contentPadding: const EdgeInsets.symmetric(
@@ -64,13 +78,11 @@ final class AppTheme {
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusMd),
-          borderSide: BorderSide(color: p.dividerLine),
+          borderSide: BorderSide(color: p.crystalRimBorderColor),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusMd),
-          borderSide: BorderSide(
-            color: p.isDark ? p.dividerLine : Colors.transparent,
-          ),
+          borderSide: BorderSide(color: p.crystalRimBorderColor),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusMd),

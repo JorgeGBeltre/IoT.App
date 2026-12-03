@@ -10,6 +10,7 @@ import '../../domain/entities/platform_device.dart';
 import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/liquid_crystal_surface.dart';
 import 'platform_device_detail_screen.dart';
 
 enum MapCategoryFilter { all, trackers, sensors, switches }
@@ -437,14 +438,9 @@ class _FleetMapScreenState extends State<FleetMapScreen> {
                 left: AppTokens.spaceLg,
                 right: AppTokens.spaceLg,
                 bottom: AppTokens.spaceLg,
-                child: Container(
+                child: LiquidCrystalSheet(
+                  borderRadius: BorderRadius.circular(AppTokens.radiusLg),
                   padding: const EdgeInsets.all(AppTokens.spaceLg),
-                  decoration: BoxDecoration(
-                    color: p.cardSurface,
-                    borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                    border: Border.all(color: p.dividerLine),
-                    boxShadow: p.cardShadows,
-                  ),
                   child: Row(
                     children: <Widget>[
                       Icon(
@@ -581,21 +577,46 @@ class _MapFilterPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Material(
-      color: selected ? p.brandPrimary : p.cardSurface,
-      borderRadius: BorderRadius.circular(AppTokens.radiusPill),
-      elevation: 2,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppTokens.radiusPill),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: selected ? Colors.white : p.textPrimary,
+    final radius = BorderRadius.circular(AppTokens.radiusPill);
+    if (selected) {
+      return Material(
+        color: p.brandPrimary,
+        borderRadius: radius,
+        elevation: 2,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return LiquidCrystalChrome(
+      borderRadius: radius,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: p.textPrimary,
+              ),
             ),
           ),
         ),
@@ -620,17 +641,28 @@ class _FloatingMapActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Material(
-      color: active ? p.brandPrimary : p.cardSurface,
-      shape: const CircleBorder(),
-      elevation: 3,
-      child: IconButton(
-        tooltip: tooltip,
-        onPressed: onTap,
-        icon: Icon(
-          icon,
-          size: 20,
-          color: active ? Colors.white : p.textPrimary,
+    if (active) {
+      return Material(
+        color: p.brandPrimary,
+        shape: const CircleBorder(),
+        elevation: 3,
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onTap,
+          icon: Icon(icon, size: 20, color: Colors.white),
+        ),
+      );
+    }
+
+    return LiquidCrystalChrome(
+      borderRadius: BorderRadius.circular(AppTokens.radiusPill),
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onTap,
+          icon: Icon(icon, size: 20, color: p.textPrimary),
         ),
       ),
     );
@@ -669,14 +701,9 @@ class _SelectedDeviceMapSheet extends StatelessWidget {
         ? (es ? 'Posición en tiempo real' : 'Live position')
         : (es ? 'Última ubicación conocida' : 'Last known location');
 
-    return Container(
+    return LiquidCrystalSheet(
+      borderRadius: BorderRadius.circular(AppTokens.radiusLg),
       padding: const EdgeInsets.all(AppTokens.spaceLg),
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        border: Border.all(color: p.dividerLine),
-        boxShadow: p.cardShadows,
-      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,

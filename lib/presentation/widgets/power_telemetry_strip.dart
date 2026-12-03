@@ -28,8 +28,9 @@ class PowerTelemetryStrip extends StatelessWidget {
         vertical: compact ? AppTokens.spaceSm + 2 : AppTokens.spaceMd,
       ),
       decoration: BoxDecoration(
-        color: p.elevatedInput,
+        color: p.crystalSubtleFill,
         borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+        border: Border.all(color: p.crystalRimBorderColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -5,6 +5,7 @@ import '../l10n/app_strings.dart';
 import '../theme/app_tokens.dart';
 import 'app_assets.dart';
 import 'display_as_catalog.dart';
+import 'liquid_crystal_surface.dart';
 import 'power_telemetry_strip.dart';
 
 /// `IoT.App` device card (`#FFFFFF` on `#F6F7FB` in Light mode)
@@ -30,23 +31,10 @@ class SwitchDeviceCard extends StatelessWidget {
     final s = UiPreferencesScope.of(context).strings;
     final canControl = device.hostIp.isNotEmpty && !busy;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        border: Border.all(
-          color: p.isDark ? p.dividerLine : p.dividerLine.withValues(alpha: 0.55),
-        ),
-        boxShadow: p.cardShadows,
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-          onTap: onOpenDetails,
-          child: Padding(
-            padding: const EdgeInsets.all(AppTokens.spaceLg),
-            child: Column(
+    return LiquidCrystalCard(
+      onTap: onOpenDetails,
+      padding: const EdgeInsets.all(AppTokens.spaceLg),
+      child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Row(
@@ -213,9 +201,6 @@ class SwitchDeviceCard extends StatelessWidget {
                 ],
               ],
             ),
-          ),
-        ),
-      ),
     );
   }
 }

@@ -9,6 +9,7 @@ import '../../infrastructure/provisioning/provisioning_manager.dart';
 import '../l10n/app_strings.dart';
 import '../theme/app_tokens.dart';
 import '../widgets/app_assets.dart';
+import '../widgets/liquid_crystal_surface.dart';
 import 'all_device_catalog_screen.dart';
 import 'manual_pair_screen.dart';
 import 'onboarding_scanner_screen.dart';
@@ -116,18 +117,8 @@ class ProfileCenterScreen extends StatelessWidget {
           padding: const EdgeInsets.all(AppTokens.spaceLg),
           children: <Widget>[
             // 1. Account & Sync Identity Banner
-            Container(
+            LiquidCrystalCard(
               padding: const EdgeInsets.all(AppTokens.spaceXl),
-              decoration: BoxDecoration(
-                color: p.cardSurface,
-                borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                border: Border.all(
-                  color: p.isDark
-                      ? p.dividerLine
-                      : p.dividerLine.withValues(alpha: 0.55),
-                ),
-                boxShadow: p.cardShadows,
-              ),
               child: Row(
                 children: <Widget>[
                   Container(
@@ -195,17 +186,7 @@ class ProfileCenterScreen extends StatelessWidget {
             const SizedBox(height: AppTokens.spaceLg),
 
             // 2. Management & Device Tools
-            Container(
-              decoration: BoxDecoration(
-                color: p.cardSurface,
-                borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                border: Border.all(
-                  color: p.isDark
-                      ? p.dividerLine
-                      : p.dividerLine.withValues(alpha: 0.55),
-                ),
-                boxShadow: p.cardShadows,
-              ),
+            LiquidCrystalCard(
               child: Material(
                 type: MaterialType.transparency,
                 borderRadius: BorderRadius.circular(AppTokens.radiusLg),

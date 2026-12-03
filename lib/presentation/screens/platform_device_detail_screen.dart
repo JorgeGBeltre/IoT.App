@@ -9,6 +9,7 @@ import '../../infrastructure/provisioning/provisioning_manager.dart';
 import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/liquid_crystal_surface.dart';
 import 'switch_detail_screen.dart';
 
 /// Capability-driven device detail & settings view (`plan.md` §5, §7.2):
@@ -218,19 +219,14 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.all(AppTokens.spaceLg),
-            children: <Widget>[
-              // 1. Header Summary Card
-              Container(
-                padding: const EdgeInsets.all(AppTokens.spaceLg),
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                  border: Border.all(color: p.dividerLine),
-                  boxShadow: p.cardShadows,
-                ),
-                child: Row(
+          body: LiquidCrystalAmbientBackground(
+            child: ListView(
+              padding: const EdgeInsets.all(AppTokens.spaceLg),
+              children: <Widget>[
+                // 1. Header Summary Card
+                LiquidCrystalCard(
+                  padding: const EdgeInsets.all(AppTokens.spaceLg),
+                  child: Row(
                   children: <Widget>[
                     Container(
                       width: 52,
@@ -307,13 +303,7 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
 
               if (device.isSwitch) ...<Widget>[
                 const SizedBox(height: AppTokens.spaceLg),
-                Container(
-                  decoration: BoxDecoration(
-                    color: p.cardSurface,
-                    borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                    border: Border.all(color: p.dividerLine),
-                    boxShadow: p.cardShadows,
-                  ),
+                LiquidCrystalCard(
                   child: ListTile(
                     leading: Icon(Icons.schedule_rounded, color: p.brandPrimary),
                     title: Text(
@@ -340,6 +330,7 @@ class PlatformDeviceDetailScreen extends StatelessWidget {
                 ),
               ],
             ],
+          ),
           ),
         );
       },
@@ -374,14 +365,8 @@ class _SwitchCapabilitySection extends StatelessWidget {
       const <String>['current_a', 'currentA', 'current'],
     );
 
-    return Container(
+    return LiquidCrystalCard(
       padding: const EdgeInsets.all(AppTokens.spaceXl),
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        border: Border.all(color: p.dividerLine),
-        boxShadow: p.cardShadows,
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -526,14 +511,8 @@ class _SensorCapabilitySection extends StatelessWidget {
       const <String>['battery_pct', 'battery'],
     );
 
-    return Container(
+    return LiquidCrystalCard(
       padding: const EdgeInsets.all(AppTokens.spaceXl),
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        border: Border.all(color: p.dividerLine),
-        boxShadow: p.cardShadows,
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -622,14 +601,8 @@ class _GpsCapabilitySection extends StatelessWidget {
         ? 'https://api.mapbox.com/styles/v1/mapbox/${p.isDark ? "dark-v11" : "streets-v12"}/tiles/512/{z}/{x}/{y}@2x?access_token=$publicToken'
         : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
-    return Container(
+    return LiquidCrystalCard(
       padding: const EdgeInsets.all(AppTokens.spaceLg),
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        border: Border.all(color: p.dividerLine),
-        boxShadow: p.cardShadows,
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[

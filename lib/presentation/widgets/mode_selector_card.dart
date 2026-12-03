@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_tokens.dart';
 import 'app_assets.dart';
+import 'liquid_crystal_surface.dart';
 
 /// `IoT.App` Quick Pairing top hero banner (`fast_pair_bg.png` +
 /// `#498FFF -> #2DADFE` gradient + `fast_pair_icon.png` + `fast_pair_arrow.png`).
@@ -25,6 +26,7 @@ class QuickPairHeroCard extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AppTokens.radiusLg),
         gradient: p.brandGradient,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
         boxShadow: <BoxShadow>[
           BoxShadow(
             color: p.brandPrimary.withValues(alpha: 0.28),
@@ -127,25 +129,12 @@ class ModeSelectorCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: p.cardSurface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-        border: Border.all(
-          color: p.isDark ? p.dividerLine : p.dividerLine.withValues(alpha: 0.55),
-        ),
-        boxShadow: p.cardShadows,
+    return LiquidCrystalCard(
+      onTap: onTap,
+      padding: EdgeInsets.all(
+        compactGrid ? AppTokens.spaceLg : AppTokens.spaceLg + 2,
       ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-          onTap: onTap,
-          child: Padding(
-            padding: EdgeInsets.all(
-              compactGrid ? AppTokens.spaceLg : AppTokens.spaceLg + 2,
-            ),
-            child: compactGrid
+      child: compactGrid
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -246,9 +235,6 @@ class ModeSelectorCard extends StatelessWidget {
                         ),
                     ],
                   ),
-          ),
-        ),
-      ),
     );
   }
 }

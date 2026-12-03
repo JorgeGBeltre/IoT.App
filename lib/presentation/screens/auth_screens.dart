@@ -4,6 +4,7 @@ import '../../application/controllers/auth_controller.dart';
 import '../l10n/app_strings.dart';
 import '../l10n/presentation_labels.dart';
 import '../theme/app_tokens.dart';
+import '../widgets/liquid_crystal_surface.dart';
 
 /// Commercial Login Screen (`plan.md` §7.2 `Inicio de sesión`).
 class AuthLoginScreen extends StatefulWidget {
@@ -108,8 +109,9 @@ class _AuthLoginScreenState extends State<AuthLoginScreen> {
               ),
             ],
           ),
-          body: SafeArea(
-            child: Center(
+          body: LiquidCrystalAmbientBackground(
+            child: SafeArea(
+              child: Center(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(AppTokens.spaceXl),
                 child: ConstrainedBox(
@@ -155,15 +157,10 @@ class _AuthLoginScreenState extends State<AuthLoginScreen> {
                         ),
                       ),
                       const SizedBox(height: AppTokens.spaceXl),
-                      Container(
+                      LiquidCrystalSheet(
+                        borderRadius:
+                            BorderRadius.circular(AppTokens.radiusLg),
                         padding: const EdgeInsets.all(AppTokens.spaceXl),
-                        decoration: BoxDecoration(
-                          color: p.cardSurface,
-                          borderRadius:
-                              BorderRadius.circular(AppTokens.radiusLg),
-                          border: Border.all(color: p.dividerLine),
-                          boxShadow: p.cardShadows,
-                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
@@ -306,6 +303,7 @@ class _AuthLoginScreenState extends State<AuthLoginScreen> {
               ),
             ),
           ),
+          ),
         );
       },
     );
@@ -401,18 +399,14 @@ class _AuthRegisterScreenState extends State<AuthRegisterScreen> {
           appBar: AppBar(
             title: Text(es ? 'Crear cuenta' : 'Create Account'),
           ),
-          body: SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(AppTokens.spaceXl),
-              child: Container(
+          body: LiquidCrystalAmbientBackground(
+            child: SafeArea(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(AppTokens.spaceXl),
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
+                child: LiquidCrystalSheet(
                   borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                  border: Border.all(color: p.dividerLine),
-                  boxShadow: p.cardShadows,
-                ),
-                child: Column(
+                  padding: const EdgeInsets.all(AppTokens.spaceXl),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     TextField(
@@ -500,6 +494,7 @@ class _AuthRegisterScreenState extends State<AuthRegisterScreen> {
                 ),
               ),
             ),
+          ),
           ),
         );
       },
@@ -592,17 +587,14 @@ class _AuthForgotPasswordScreenState extends State<AuthForgotPasswordScreen> {
           appBar: AppBar(
             title: Text(es ? 'Recuperar acceso' : 'Recover Access'),
           ),
-          body: SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(AppTokens.spaceXl),
-              child: Container(
+          body: LiquidCrystalAmbientBackground(
+            child: SafeArea(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(AppTokens.spaceXl),
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
+                child: LiquidCrystalSheet(
                   borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                  border: Border.all(color: p.dividerLine),
-                ),
-                child: Column(
+                  padding: const EdgeInsets.all(AppTokens.spaceXl),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     Text(
@@ -684,6 +676,7 @@ class _AuthForgotPasswordScreenState extends State<AuthForgotPasswordScreen> {
                 ),
               ),
             ),
+          ),
           ),
         );
       },
@@ -852,20 +845,16 @@ class _AuthForcePasswordChangeScreenState
                   busy ? null : widget.authController.cancelTemporaryPasswordChange,
             ),
           ),
-          body: SafeArea(
-            child: Center(
+          body: LiquidCrystalAmbientBackground(
+            child: SafeArea(
+              child: Center(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(AppTokens.spaceXl),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
-                  child: Container(
+                  child: LiquidCrystalSheet(
+                    borderRadius: BorderRadius.circular(AppTokens.radiusLg),
                     padding: const EdgeInsets.all(AppTokens.spaceXl),
-                    decoration: BoxDecoration(
-                      color: p.cardSurface,
-                      borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-                      border: Border.all(color: p.dividerLine),
-                      boxShadow: p.cardShadows,
-                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
@@ -970,6 +959,7 @@ class _AuthForcePasswordChangeScreenState
                 ),
               ),
             ),
+          ),
           ),
         );
       },
