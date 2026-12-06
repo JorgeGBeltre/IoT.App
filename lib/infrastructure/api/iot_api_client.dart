@@ -13,6 +13,29 @@ import '../../domain/entities/platform_device.dart';
 import '../../domain/entities/switch_device.dart';
 import '../../domain/entities/user_session.dart';
 
+/// Encrypted account credentials optionally remembered on this mobile device.
+final class SavedAccountCredentials {
+  const SavedAccountCredentials({
+    required this.usernameOrEmail,
+    required this.password,
+  });
+
+  final String usernameOrEmail;
+  final String password;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'usernameOrEmail': usernameOrEmail,
+        'password': password,
+      };
+
+  factory SavedAccountCredentials.fromJson(Map<String, dynamic> json) {
+    return SavedAccountCredentials(
+      usernameOrEmail: (json['usernameOrEmail'] ?? '').toString(),
+      password: (json['password'] ?? '').toString(),
+    );
+  }
+}
+
 /// Port for secure persistence of authenticated user session & server base URL.
 abstract interface class ISessionStorage {
   Future<UserSession?> readSession();
@@ -24,13 +47,21 @@ abstract interface class ISessionStorage {
 
   Future<String?> readApiBaseUrlOverride();
   Future<void> writeApiBaseUrlOverride(String? baseUrl);
+
+  Future<SavedAccountCredentials?> readSavedAccountCredentials();
+  Future<void> writeSavedAccountCredentials(
+    SavedAccountCredentials? credentials,
+  );
 }
 
 final class SecureSessionStorageAdapter implements ISessionStorage {
   SecureSessionStorageAdapter({FlutterSecureStorage? storage})
       : _storage = storage ??
             const FlutterSecureStorage(
-              aOptions: AndroidOptions(encryptedSharedPreferences: true),
+              aOptions: AndroidOptions(
+                encryptedSharedPreferences: true,
+                resetOnError: true,
+              ),
               // Token/refresh atados a ESTE dispositivo: no deben migrar por
               // backup/iCloud a otro equipo.
               iOptions: IOSOptions(
@@ -41,7 +72,8 @@ final class SecureSessionStorageAdapter implements ISessionStorage {
   static const String _sessionKey = 'iot_platform_user_session_v1';
   static const String _introKey = 'iot_platform_intro_seen_v1';
   static const String _apiUrlKey = 'iot_platform_api_base_url_v1';
-  static const String _compiledApiUrlKey = 'iot_platform_compiled_api_url_v1';
+  static const String _savedAccountCredsKey =
+      'iot_platform_saved_account_creds_v1';
 
   final FlutterSecureStorage _storage;
 
@@ -92,18 +124,6 @@ final class SecureSessionStorageAdapter implements ISessionStorage {
   @override
   Future<String?> readApiBaseUrlOverride() async {
     try {
-      const compiledDefault = String.fromEnvironment('IOT_API_BASE_URL');
-      if (compiledDefault.isNotEmpty) {
-        final prevCompiled = await _storage.read(key: _compiledApiUrlKey);
-        if (prevCompiled != compiledDefault) {
-          await _storage.write(
-            key: _compiledApiUrlKey,
-            value: compiledDefault,
-          );
-          await _storage.delete(key: _apiUrlKey);
-          return null;
-        }
-      }
       final v = await _storage.read(key: _apiUrlKey);
       return (v != null && v.trim().isNotEmpty) ? v.trim() : null;
     } catch (_) {
@@ -119,6 +139,36 @@ final class SecureSessionStorageAdapter implements ISessionStorage {
       await _storage.write(key: _apiUrlKey, value: baseUrl.trim());
     }
   }
+
+  @override
+  Future<SavedAccountCredentials?> readSavedAccountCredentials() async {
+    try {
+      final raw = await _storage.read(key: _savedAccountCredsKey);
+      if (raw == null || raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final creds = SavedAccountCredentials.fromJson(decoded);
+        return creds.usernameOrEmail.trim().isNotEmpty ? creds : null;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> writeSavedAccountCredentials(
+    SavedAccountCredentials? credentials,
+  ) async {
+    if (credentials == null || credentials.usernameOrEmail.trim().isEmpty) {
+      await _storage.delete(key: _savedAccountCredsKey);
+    } else {
+      await _storage.write(
+        key: _savedAccountCredsKey,
+        value: jsonEncode(credentials.toJson()),
+      );
+    }
+  }
 }
 
 /// Deterministic in-memory storage used in widget/integration tests.
@@ -127,13 +177,16 @@ final class InMemorySessionStorage implements ISessionStorage {
     UserSession? initialSession,
     bool initialIntroSeen = true,
     String? initialApiBaseUrl,
+    SavedAccountCredentials? initialSavedCredentials,
   })  : _session = initialSession,
         _introSeen = initialIntroSeen,
-        _apiBaseUrl = initialApiBaseUrl;
+        _apiBaseUrl = initialApiBaseUrl,
+        _savedAccountCredentials = initialSavedCredentials;
 
   UserSession? _session;
   bool _introSeen;
   String? _apiBaseUrl;
+  SavedAccountCredentials? _savedAccountCredentials;
 
   @override
   Future<UserSession?> readSession() async => _session;
@@ -162,6 +215,17 @@ final class InMemorySessionStorage implements ISessionStorage {
   @override
   Future<void> writeApiBaseUrlOverride(String? baseUrl) async {
     _apiBaseUrl = baseUrl;
+  }
+
+  @override
+  Future<SavedAccountCredentials?> readSavedAccountCredentials() async =>
+      _savedAccountCredentials;
+
+  @override
+  Future<void> writeSavedAccountCredentials(
+    SavedAccountCredentials? credentials,
+  ) async {
+    _savedAccountCredentials = credentials;
   }
 }
 
@@ -399,9 +463,42 @@ final class IotApiClient {
     _activeSession = session;
   }
 
+  void setBaseUrlInMemory(String nextBaseUrl) {
+    _baseUrl = _normalizeBaseUrl(nextBaseUrl);
+  }
+
   Future<void> setBaseUrl(String nextBaseUrl) async {
     _baseUrl = _normalizeBaseUrl(nextBaseUrl);
     await _storage.writeApiBaseUrlOverride(_baseUrl);
+  }
+
+  /// Checks whether the active JWT session is accepted by the newly configured
+  /// server URL (e.g. when the same backend instance moved to a new DHCP LAN IP).
+  /// Returns `false` only when the server explicitly rejects authentication (`401`/`403`).
+  Future<bool> isCurrentSessionAcceptedByServer() async {
+    if (_activeSession == null || _activeSession!.token.isEmpty) {
+      return false;
+    }
+    try {
+      final res = await _http
+          .get(_uri('/devices'), headers: _headers(authenticated: true))
+          .timeout(const Duration(seconds: 4));
+      if (res.statusCode == 401 &&
+          _activeSession?.refreshToken != null &&
+          _activeSession!.refreshToken!.isNotEmpty) {
+        final refreshed = await refreshSession();
+        if (refreshed.isOk) {
+          return true;
+        }
+        return false;
+      }
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
   }
 
   static String _normalizeBaseUrl(String raw) {

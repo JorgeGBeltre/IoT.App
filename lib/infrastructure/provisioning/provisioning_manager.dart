@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../application/controllers/switch_fleet_controller.dart';
 import '../../application/diagnostics/provisioning_diagnostic_logger.dart';
 import '../../core/errors/app_failure.dart';
 import '../../core/result/result.dart';
@@ -10,9 +11,11 @@ import '../../domain/entities/discovered_candidate.dart';
 import '../../domain/entities/platform_device.dart';
 import '../../domain/entities/provisioning_credentials.dart';
 import '../../domain/entities/provisioning_machine_state.dart';
+import '../../domain/entities/switch_device.dart';
 import '../../domain/entities/wifi_network_entities.dart';
 import '../../domain/ports/provisioning_strategy.dart';
 import '../../domain/repositories/i_ble_provisioning_repository.dart';
+import '../../domain/repositories/i_device_vault_repository.dart';
 import '../../domain/repositories/i_lan_switch_repository.dart';
 import '../../domain/repositories/i_smartconfig_repository.dart';
 import '../../domain/repositories/i_softap_provisioning_repository.dart';
@@ -21,6 +24,7 @@ import '../api/iot_api_client.dart';
 import '../ble/ble_gatt_provisioning_adapter.dart';
 import '../lan/mdns_zeroconf_lan_adapter.dart';
 import '../storage/saved_wifi_credential_store.dart';
+import '../storage/secure_device_vault_adapter.dart';
 import '../wifi/native_wifi_scanner_adapter.dart';
 
 /// Strategy 1: BLE Proximity Provisioning (Schema A, Schema B, `0xFFF0`, `0xBBB0`).
@@ -510,6 +514,8 @@ final class ProvisioningManager extends ChangeNotifier {
     required List<IProvisioningStrategy> strategies,
     IWifiScannerService? wifiScanner,
     ISavedWifiCredentialStore? credentialStore,
+    IDeviceVaultRepository? deviceVault,
+    SwitchFleetController? localSwitchController,
     ProvisioningDiagnosticLogger? diagnosticLogger,
     this.onlinePollAttempts = 8,
     this.onlinePollInterval = const Duration(milliseconds: 1200),
@@ -519,6 +525,8 @@ final class ProvisioningManager extends ChangeNotifier {
         },
         _wifiScanner = wifiScanner ?? NativeWifiScannerAdapter(),
         _credentialStore = credentialStore ?? SavedWifiCredentialStore(),
+        _deviceVault = deviceVault,
+        _localSwitchController = localSwitchController,
         _logger = diagnosticLogger ?? ProvisioningDiagnosticLogger() {
     final activeSession = _apiClient.activeSession;
     if (activeSession != null && activeSession.userId.isNotEmpty) {
@@ -526,6 +534,11 @@ final class ProvisioningManager extends ChangeNotifier {
         tenantId: activeSession.tenantId,
         userId: activeSession.userId,
       );
+      if (_deviceVault case final IAccountScopedDeviceVault scoped) {
+        scoped.bindNamespace(
+          '${activeSession.tenantId}_${activeSession.userId}',
+        );
+      }
     }
   }
 
@@ -533,6 +546,8 @@ final class ProvisioningManager extends ChangeNotifier {
   final Map<ProvisioningMethodId, IProvisioningStrategy> _strategiesByMethod;
   final IWifiScannerService _wifiScanner;
   final ISavedWifiCredentialStore _credentialStore;
+  final IDeviceVaultRepository? _deviceVault;
+  final SwitchFleetController? _localSwitchController;
   final ProvisioningDiagnosticLogger _logger;
   final int onlinePollAttempts;
   final Duration onlinePollInterval;
@@ -613,6 +628,9 @@ final class ProvisioningManager extends ChangeNotifier {
     required String userId,
   }) async {
     _credentialStore.bindAccountSession(tenantId: tenantId, userId: userId);
+    if (_deviceVault case final IAccountScopedDeviceVault scoped) {
+      scoped.bindNamespace('${tenantId}_$userId');
+    }
     _savedWifiProfiles = await _credentialStore.listSavedProfiles();
     notifyListeners();
   }
@@ -622,6 +640,9 @@ final class ProvisioningManager extends ChangeNotifier {
     await _credentialStore.unbindAccountSession(
       wipeStoredVault: wipeStoredVault,
     );
+    if (_deviceVault case final IAccountScopedDeviceVault scoped) {
+      scoped.bindNamespace(null);
+    }
     _savedWifiProfiles = const <SavedWifiProfile>[];
     _pendingCloudRegistration = null;
     notifyListeners();
@@ -1858,7 +1879,11 @@ final class ProvisioningManager extends ChangeNotifier {
       }
     }
 
-    final finalDevice = verifiedDevice ??
+    final resolvedHostIp =
+        (transferredCandidate.ipAddress?.trim().isNotEmpty == true)
+            ? transferredCandidate.ipAddress!.trim()
+            : (verifiedDevice?.localIp.trim() ?? '');
+    final baseDevice = verifiedDevice ??
         PlatformDevice(
           id: cloudBundle.deviceId,
           chipId: cloudBundle.chipId,
@@ -1869,6 +1894,36 @@ final class ProvisioningManager extends ChangeNotifier {
           model: transferredCandidate.model ?? 'Smart Switch',
           operationalStatus: isOnlineNow ? 'Online' : 'Offline',
         );
+
+    SwitchDevice? provisionedLocalSwitch;
+    if (baseDevice.isSwitch &&
+        cloudBundle.chipId.trim().isNotEmpty &&
+        (cloudBundle.deviceKey.isNotEmpty || cloudBundle.apiKey.isNotEmpty)) {
+      final normalizedBase = baseDevice.chipId.trim().isNotEmpty
+          ? baseDevice
+          : baseDevice.copyWith(chipId: cloudBundle.chipId.trim());
+      provisionedLocalSwitch = normalizedBase.toSwitchDevice().copyWith(
+            name: normalizedBase.name,
+            room: normalizedBase.room,
+            hostIp: resolvedHostIp,
+            port: transferredCandidate.port ?? 8081,
+            deviceKey: cloudBundle.deviceKey,
+            selfApiKey: cloudBundle.apiKey,
+            encryptedLan: cloudBundle.deviceKey.isNotEmpty,
+            ssid: request.wifiSsid.trim().isNotEmpty
+                ? request.wifiSsid.trim()
+                : normalizedBase.wifiSsid,
+            onlineLan: resolvedHostIp.isNotEmpty,
+          );
+      if (_deviceVault != null) {
+        await _deviceVault.upsertSwitch(provisionedLocalSwitch);
+      }
+      _localSwitchController?.upsertProvisionedSwitch(provisionedLocalSwitch);
+    }
+
+    final finalDevice = provisionedLocalSwitch != null
+        ? baseDevice.copyWith(localSwitch: provisionedLocalSwitch)
+        : baseDevice;
 
     _pendingCloudRegistration = null;
     _lastAddedDevice = finalDevice;

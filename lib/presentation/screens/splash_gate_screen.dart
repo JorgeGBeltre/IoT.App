@@ -44,6 +44,7 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
   String? _boundToken;
   String? _boundTenantId;
   String? _boundUserId;
+  String? _boundServerOrigin;
 
   @override
   void initState() {
@@ -64,16 +65,21 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
 
   void _syncAuthenticatedSession() {
     final session = widget.authController.session;
+    final currentOrigin = widget.authController.serverOrigin;
     if (widget.authController.status == AuthStatus.authenticated &&
         session != null) {
-      if (_boundToken != session.token) {
-        final samePrincipal = _boundToken != null &&
+      final tokenChanged = _boundToken != session.token;
+      final originChanged = _boundServerOrigin != currentOrigin;
+      if (tokenChanged || originChanged) {
+        final samePrincipalAndOrigin = _boundToken != null &&
+            !originChanged &&
             _boundTenantId == session.tenantId &&
             _boundUserId == session.userId;
         _boundToken = session.token;
         _boundTenantId = session.tenantId;
         _boundUserId = session.userId;
-        if (samePrincipal) {
+        _boundServerOrigin = currentOrigin;
+        if (samePrincipalAndOrigin) {
           widget.platformFleetController.updateRealtimeToken(session.token);
         } else {
           widget.provisioningManager.bindAccountSession(
@@ -82,7 +88,7 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
           );
           widget.platformFleetController.bindSession(
             session,
-            serverOrigin: widget.authController.serverOrigin,
+            serverOrigin: currentOrigin,
             skipSignalRNegotiation: widget.skipSignalRNegotiation,
           );
         }
@@ -91,6 +97,7 @@ class _SplashGateScreenState extends State<SplashGateScreen> {
       _boundToken = null;
       _boundTenantId = null;
       _boundUserId = null;
+      _boundServerOrigin = null;
       widget.provisioningManager.unbindAccountSession();
       widget.platformFleetController.unbindSession();
     }

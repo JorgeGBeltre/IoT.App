@@ -8,13 +8,22 @@ import '../../domain/entities/local_scene.dart';
 import '../../domain/entities/switch_device.dart';
 import '../../domain/repositories/i_device_vault_repository.dart';
 
+/// Optional contract for vaults that partition keys per `tenantId_userId`.
+abstract interface class IAccountScopedDeviceVault {
+  void bindNamespace(String? namespace);
+}
+
 /// Persists provisioned switches, room assignments, local scenes, and symmetric
 /// `deviceKey` secrets using OS-backed encrypted storage.
-final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
+final class SecureDeviceVaultAdapter
+    implements IDeviceVaultRepository, IAccountScopedDeviceVault {
   SecureDeviceVaultAdapter({FlutterSecureStorage? storage})
       : _storage = storage ??
             const FlutterSecureStorage(
-              aOptions: AndroidOptions(encryptedSharedPreferences: true),
+              aOptions: AndroidOptions(
+                encryptedSharedPreferences: true,
+                resetOnError: true,
+              ),
               // Keychain atado a ESTE dispositivo: la deviceKey/selfApiKey no deben
               // migrar por backup/iCloud a otro equipo.
               iOptions: IOSOptions(
@@ -31,6 +40,7 @@ final class SecureDeviceVaultAdapter implements IDeviceVaultRepository {
 
   /// Partitions the encrypted vault by authenticated `tenantId_userId` so
   /// shared-phone sessions never read or overwrite another account's keys.
+  @override
   void bindNamespace(String? namespace) {
     final sanitized = namespace
         ?.trim()

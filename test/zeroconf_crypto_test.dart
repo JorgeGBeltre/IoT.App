@@ -37,6 +37,18 @@ final class _MemorySessionStorage implements ISessionStorage {
 
   @override
   Future<void> writeSession(UserSession session) async => saved = session;
+
+  SavedAccountCredentials? savedCreds;
+
+  @override
+  Future<SavedAccountCredentials?> readSavedAccountCredentials() async =>
+      savedCreds;
+
+  @override
+  Future<void> writeSavedAccountCredentials(
+    SavedAccountCredentials? credentials,
+  ) async =>
+      savedCreds = credentials;
 }
 
 void main() {

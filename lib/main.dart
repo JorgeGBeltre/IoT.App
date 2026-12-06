@@ -117,11 +117,14 @@ void main() {
     apiClient: apiClient,
     realtimeService: realtimeService,
     localSwitchController: fleetController,
+    lanAdapter: lanRepo,
   );
   final provisioningManager = ProvisioningManager(
     apiClient: apiClient,
     wifiScanner: wifiScanner,
     credentialStore: wifiCredentialStore,
+    deviceVault: vaultRepo,
+    localSwitchController: fleetController,
     strategies: <IProvisioningStrategy>[
       BleProvisioningStrategy(bleRepo),
       SoftApProvisioningStrategy(softApRepo),

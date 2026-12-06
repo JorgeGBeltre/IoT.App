@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../core/errors/app_failure.dart';
@@ -20,12 +22,16 @@ final class AuthController extends ChangeNotifier {
     required IotApiClient apiClient,
     required ISessionStorage sessionStorage,
     Future<void> Function()? onLogout,
+    String? compiledApiBaseUrlOverride,
   })  : _apiClient = apiClient,
         _storage = sessionStorage,
-        _onLogout = onLogout;
+        _onLogout = onLogout,
+        _compiledApiBaseUrl = compiledApiBaseUrlOverride ??
+            const String.fromEnvironment('IOT_API_BASE_URL');
 
   final IotApiClient _apiClient;
   final ISessionStorage _storage;
+  final String _compiledApiBaseUrl;
 
   /// Limpieza en memoria al cerrar sesión (desvincular sesión activa sin destruir
   /// los datos cifrados por cuenta persistidos en el dispositivo).
@@ -33,6 +39,8 @@ final class AuthController extends ChangeNotifier {
 
   AuthStatus _status = AuthStatus.initializing;
   UserSession? _session;
+  SavedAccountCredentials? _savedAccountCredentials;
+  bool _rememberAccountCredentials = true;
   bool _isBusy = false;
   AppFailure? _lastError;
   String? _pendingUsername;
@@ -41,6 +49,9 @@ final class AuthController extends ChangeNotifier {
 
   AuthStatus get status => _status;
   UserSession? get session => _session;
+  SavedAccountCredentials? get savedAccountCredentials =>
+      _savedAccountCredentials;
+  bool get rememberAccountCredentials => _rememberAccountCredentials;
   bool get isBusy => _isBusy;
   AppFailure? get lastError => _lastError;
   String get apiBaseUrl => _apiClient.baseUrl;
@@ -64,17 +75,45 @@ final class AuthController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setRememberAccountCredentials(bool value) {
+    if (_rememberAccountCredentials == value) return;
+    _rememberAccountCredentials = value;
+    if (!value) {
+      _savedAccountCredentials = null;
+      unawaited(_storage.writeSavedAccountCredentials(null));
+    }
+    notifyListeners();
+  }
+
+  Future<void> _persistAccountCredentialsIfEnabled({
+    required String usernameOrEmail,
+    required String password,
+  }) async {
+    if (_rememberAccountCredentials && usernameOrEmail.trim().isNotEmpty) {
+      final creds = SavedAccountCredentials(
+        usernameOrEmail: usernameOrEmail.trim(),
+        password: password,
+      );
+      _savedAccountCredentials = creds;
+      await _storage.writeSavedAccountCredentials(creds);
+    } else {
+      _savedAccountCredentials = null;
+      await _storage.writeSavedAccountCredentials(null);
+    }
+  }
+
   /// Restores saved session & API URL override during app launch (`SplashGateScreen`).
   Future<void> initialize() async {
     _status = AuthStatus.initializing;
     notifyListeners();
 
-    const compiledUrl = String.fromEnvironment('IOT_API_BASE_URL');
+    _savedAccountCredentials = await _storage.readSavedAccountCredentials();
+
     final savedUrl = await _storage.readApiBaseUrlOverride();
-    if (compiledUrl.trim().isNotEmpty) {
-      await _apiClient.setBaseUrl(compiledUrl);
-    } else if (savedUrl != null && savedUrl.isNotEmpty) {
-      await _apiClient.setBaseUrl(savedUrl);
+    if (savedUrl != null && savedUrl.trim().isNotEmpty) {
+      _apiClient.setBaseUrlInMemory(savedUrl);
+    } else if (_compiledApiBaseUrl.trim().isNotEmpty) {
+      _apiClient.setBaseUrlInMemory(_compiledApiBaseUrl);
     }
 
     final savedSession = await _storage.readSession();
@@ -129,25 +168,29 @@ final class AuthController extends ChangeNotifier {
     );
 
     _isBusy = false;
-    res.fold(
-      onOk: (s) {
-        if (s.mustChangePassword) {
-          _pendingUsername =
-              s.username.isNotEmpty ? s.username : usernameOrEmail.trim();
-          _pendingCurrentPassword = password;
-          _pendingTenantId = s.tenantId.isNotEmpty ? s.tenantId : tenantId;
-          _session = null;
-          _status = AuthStatus.passwordChangeRequired;
-        } else {
-          _pendingUsername = null;
-          _pendingCurrentPassword = null;
-          _pendingTenantId = null;
-          _session = s;
-          _status = AuthStatus.authenticated;
-        }
-      },
-      onErr: (f) => _lastError = f,
-    );
+    if (res case Ok(:final value)) {
+      if (value.mustChangePassword) {
+        _pendingUsername =
+            value.username.isNotEmpty ? value.username : usernameOrEmail.trim();
+        _pendingCurrentPassword = password;
+        _pendingTenantId =
+            value.tenantId.isNotEmpty ? value.tenantId : tenantId;
+        _session = null;
+        _status = AuthStatus.passwordChangeRequired;
+      } else {
+        await _persistAccountCredentialsIfEnabled(
+          usernameOrEmail: usernameOrEmail,
+          password: password,
+        );
+        _pendingUsername = null;
+        _pendingCurrentPassword = null;
+        _pendingTenantId = null;
+        _session = value;
+        _status = AuthStatus.authenticated;
+      }
+    } else if (res case Err(:final failure)) {
+      _lastError = failure;
+    }
     notifyListeners();
     return res;
   }
@@ -198,16 +241,19 @@ final class AuthController extends ChangeNotifier {
       tenantId: _pendingTenantId,
     );
     _isBusy = false;
-    loginRes.fold(
-      onOk: (s) {
-        _pendingUsername = null;
-        _pendingCurrentPassword = null;
-        _pendingTenantId = null;
-        _session = s;
-        _status = AuthStatus.authenticated;
-      },
-      onErr: (f) => _lastError = f,
-    );
+    if (loginRes case Ok(:final value)) {
+      await _persistAccountCredentialsIfEnabled(
+        usernameOrEmail: username,
+        password: newPassword,
+      );
+      _pendingUsername = null;
+      _pendingCurrentPassword = null;
+      _pendingTenantId = null;
+      _session = value;
+      _status = AuthStatus.authenticated;
+    } else if (loginRes case Err(:final failure)) {
+      _lastError = failure;
+    }
     notifyListeners();
     return loginRes;
   }
@@ -239,13 +285,16 @@ final class AuthController extends ChangeNotifier {
     );
 
     _isBusy = false;
-    res.fold(
-      onOk: (s) {
-        _session = s;
-        _status = AuthStatus.authenticated;
-      },
-      onErr: (f) => _lastError = f,
-    );
+    if (res case Ok(:final value)) {
+      await _persistAccountCredentialsIfEnabled(
+        usernameOrEmail: email,
+        password: password,
+      );
+      _session = value;
+      _status = AuthStatus.authenticated;
+    } else if (res case Err(:final failure)) {
+      _lastError = failure;
+    }
     notifyListeners();
     return res;
   }
@@ -314,13 +363,18 @@ final class AuthController extends ChangeNotifier {
     final previousOrigin = _apiClient.serverOrigin;
     await _apiClient.setBaseUrl(nextUrl);
     if (_session != null && _apiClient.serverOrigin != previousOrigin) {
-      await _storage.clearSession();
-      _apiClient.setSessionInMemory(null);
-      if (_onLogout != null) {
-        await _onLogout();
+      final accepted = await _apiClient.isCurrentSessionAcceptedByServer();
+      if (!accepted) {
+        await _storage.clearSession();
+        _apiClient.setSessionInMemory(null);
+        if (_onLogout != null) {
+          await _onLogout();
+        }
+        _session = null;
+        _status = AuthStatus.unauthenticated;
+      } else {
+        _session = _apiClient.activeSession ?? _session;
       }
-      _session = null;
-      _status = AuthStatus.unauthenticated;
     }
     notifyListeners();
   }

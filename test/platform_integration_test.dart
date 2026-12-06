@@ -32,6 +32,7 @@ import 'package:iot_app/infrastructure/onboarding/qr_nfc_matter_parser_adapter.d
 import 'package:iot_app/infrastructure/provisioning/provisioning_manager.dart';
 import 'package:iot_app/infrastructure/realtime/fleet_signalr_service.dart';
 import 'package:iot_app/infrastructure/storage/saved_wifi_credential_store.dart';
+import 'package:iot_app/infrastructure/storage/secure_device_vault_adapter.dart';
 import 'package:iot_app/infrastructure/wifi/native_wifi_scanner_adapter.dart';
 import 'package:iot_app/main.dart';
 import 'package:iot_app/presentation/l10n/app_strings.dart';
@@ -54,6 +55,7 @@ const String _trackerId = '33333333-3333-3333-3333-333333333333';
 const String _glpSensorId = '44444444-4444-4444-4444-444444444444';
 
 final class _FakeBleRepo implements IBleProvisioningRepository {
+  ProvisioningCredentials? lastProvisionedCredentials;
   List<DiscoveredCandidate> candidates = const <DiscoveredCandidate>[
     DiscoveredCandidate(
       id: 'ESP32A1B2C3',
@@ -74,8 +76,10 @@ final class _FakeBleRepo implements IBleProvisioningRepository {
   Future<Result<DiscoveredCandidate>> provisionOverBleGatt({
     required DiscoveredCandidate candidate,
     required ProvisioningCredentials credentials,
-  }) async =>
-      Ok(candidate);
+  }) async {
+    lastProvisionedCredentials = credentials;
+    return Ok(candidate);
+  }
 
   @override
   Future<void> stopScan() async {}
@@ -250,6 +254,58 @@ final class _EmptyVaultRepo implements IDeviceVaultRepository {
 
   @override
   Future<Result<void>> wipeAll() async => const Ok(null);
+}
+
+final class _InMemoryTestVault
+    implements IDeviceVaultRepository, IAccountScopedDeviceVault {
+  final Map<String, List<SwitchDevice>> _byNamespace =
+      <String, List<SwitchDevice>>{};
+  String _ns = 'default';
+
+  @override
+  void bindNamespace(String? ns) {
+    _ns = (ns != null && ns.trim().isNotEmpty) ? ns.trim() : 'default';
+  }
+
+  @override
+  Future<Result<List<SwitchDevice>>> loadSavedSwitches() async =>
+      Ok(List<SwitchDevice>.unmodifiable(_byNamespace[_ns] ?? const <SwitchDevice>[]));
+
+  @override
+  Future<Result<void>> upsertSwitch(SwitchDevice device) async {
+    final cur = List<SwitchDevice>.of(_byNamespace[_ns] ?? const <SwitchDevice>[]);
+    final idx = cur.indexWhere((d) => d.deviceId == device.deviceId);
+    if (idx >= 0) {
+      cur[idx] = device;
+    } else {
+      cur.insert(0, device);
+    }
+    _byNamespace[_ns] = cur;
+    return const Ok(null);
+  }
+
+  @override
+  Future<Result<void>> removeSwitch(String deviceId) async {
+    final cur = (_byNamespace[_ns] ?? const <SwitchDevice>[])
+        .where((d) => d.deviceId != deviceId)
+        .toList();
+    _byNamespace[_ns] = cur;
+    return const Ok(null);
+  }
+
+  @override
+  Future<Result<List<LocalScene>>> loadSavedScenes() async =>
+      const Ok(<LocalScene>[]);
+
+  @override
+  Future<Result<void>> saveScenes(List<LocalScene> scenes) async =>
+      const Ok(null);
+
+  @override
+  Future<Result<void>> wipeAll() async {
+    _byNamespace.clear();
+    return const Ok(null);
+  }
 }
 
 Map<String, dynamic> _buildSampleDevicesPayload({
@@ -2272,6 +2328,173 @@ void main() {
 
         fleet.dispose();
         await signalR.dispose();
+      },
+    );
+
+    test(
+      'AuthController preserves saved server URL over compiled IOT_API_BASE_URL, remembers account credentials, keeps session across LAN IP migration, and ProvisioningManager persists deviceKey/apiKey into IDeviceVaultRepository',
+      () async {
+        String lastRequestedHost = '';
+        final mockHttp = MockClient((request) async {
+          lastRequestedHost = request.url.host;
+          if (request.url.path.endsWith('/auth/login')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'token': 'jwt-lan-token',
+                'refreshToken': 'refresh-lan-token',
+                'expiresAt': DateTime.now()
+                    .toUtc()
+                    .add(const Duration(hours: 2))
+                    .toIso8601String(),
+                'user': <String, dynamic>{
+                  'id': 'u-admin',
+                  'username': 'admin',
+                  'email': 'admin@iot.caribe',
+                  'fullName': 'Admin Caribe',
+                  'tenantId': _tenantId,
+                  'role': 'Admin',
+                },
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+          if (request.url.path.endsWith('/devices/provision')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'created': true,
+                'deviceKey': '99f34da7-c634-4cbc-b471-917ebf61267a',
+                'bindToken': 'bt_322afc5d406e4eed',
+                'credentials': <String, dynamic>{
+                  'deviceId': _switchId,
+                  'chipId': 'B81B05BBBC2C',
+                  'brokerHost': '192.168.100.32',
+                  'brokerPort': 1883,
+                  'mqttUsername': 'iotk_device_secret',
+                  'mqttPasswordPlaintext': 'iotk_device_secret',
+                },
+                'bundles': <String, dynamic>{
+                  'bleSchemaAJson':
+                      '{"mqtt_broker":"192.168.100.32","mqtt_user":"iotk_device_secret","device_key":"99f34da7-c634-4cbc-b471-917ebf61267a","bind_token":"bt_322afc5d406e4eed"}',
+                },
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+          if (request.url.path.endsWith('/devices/$_switchId')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'id': _switchId,
+                'tenantId': _tenantId,
+                'name': 'ked1',
+                'chipId': 'B81B05BBBC2C',
+                'model': 'Relay-Wifi',
+                'operationalStatus': 'Online',
+                'isOnline': true,
+              }),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json',
+              },
+            );
+          }
+          if (request.url.path.endsWith('/devices')) {
+            return http.Response('{"items":[]}', 200);
+          }
+          return http.Response('{}', 200);
+        });
+
+        final storage = InMemorySessionStorage(
+          initialApiBaseUrl: 'http://10.0.0.148:5000/api/v1',
+        );
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: mockHttp,
+          initialBaseUrl: 'http://192.168.2.171:5000/api/v1',
+        );
+        final auth = AuthController(
+          apiClient: apiClient,
+          sessionStorage: storage,
+          compiledApiBaseUrlOverride: 'http://192.168.2.171:5000/api/v1',
+        );
+
+        // 1. Saved server URL (`10.0.0.148`) MUST win over compiled default (`192.168.2.171`)
+        await auth.initialize();
+        expect(auth.apiBaseUrl, 'http://10.0.0.148:5000/api/v1');
+
+        // 2. Login saves remembered account credentials in ISessionStorage
+        final loginRes = await auth.login(
+          usernameOrEmail: 'admin',
+          password: 'ClaveSegura123!',
+        );
+        expect(loginRes.isOk, isTrue);
+        final remembered = await storage.readSavedAccountCredentials();
+        expect(remembered, isNotNull);
+        expect(remembered!.usernameOrEmail, 'admin');
+        expect(remembered.password, 'ClaveSegura123!');
+
+        // 3. Migrating server IP to another LAN IP (`10.0.0.200`) on same backend keeps session alive
+        await auth.updateServerBaseUrl('http://10.0.0.200:5000/api/v1');
+        expect(auth.status, AuthStatus.authenticated);
+        expect(auth.session, isNotNull);
+        expect(lastRequestedHost, '10.0.0.200');
+
+        // 4. Same-/24 stale broker IP (`10.0.0.99`) is rewritten to active API host (`10.0.0.200`),
+        //    and ProvisioningManager persists `deviceKey` + `apiKey` into IDeviceVaultRepository
+        final vault = _InMemoryTestVault();
+        final fakeBle = _FakeBleRepo()
+          ..candidates = const <DiscoveredCandidate>[
+            DiscoveredCandidate(
+              id: 'B81B05BBBC2C',
+              displayName: 'Interruptor B81B05BBBC2C',
+              transport: CandidateTransport.bleGatt,
+              ipAddress: '10.0.0.150',
+              model: 'Relay-Wifi',
+            ),
+          ];
+        final wifiScanner = _ControllableWifiScanner(
+          currentSsid: 'Tia Yessi',
+          currentIpv4: '10.0.0.149',
+        );
+        final mgr = ProvisioningManager(
+          apiClient: apiClient,
+          wifiScanner: wifiScanner,
+          deviceVault: vault,
+          onlinePollAttempts: 1,
+          onlinePollInterval: Duration.zero,
+          strategies: <IProvisioningStrategy>[
+            BleProvisioningStrategy(fakeBle),
+          ],
+        );
+        await mgr.bindAccountSession(tenantId: _tenantId, userId: 'u-admin');
+
+        final provOut = await mgr.executeProvisioning(
+          const ProvisioningRequestContext(
+            method: ProvisioningMethodId.bleQuickPair,
+            wifiSsid: 'Tia Yessi',
+            wifiPassword: 'WifiPass123',
+            customDeviceName: 'ked1',
+            roomName: 'Sala',
+          ),
+        );
+        expect(provOut.isOk, isTrue);
+
+        final savedSwitchesRes = await vault.loadSavedSwitches();
+        final savedSwitches = savedSwitchesRes.valueOrNull ?? const <SwitchDevice>[];
+        expect(savedSwitches, hasLength(1));
+        expect(savedSwitches.first.deviceId, 'B81B05BBBC2C');
+        expect(
+          savedSwitches.first.deviceKey,
+          '99f34da7-c634-4cbc-b471-917ebf61267a',
+        );
+        expect(savedSwitches.first.selfApiKey, 'iotk_device_secret');
+        expect(savedSwitches.first.hostIp, '10.0.0.150');
+        expect(fakeBle.lastProvisionedCredentials?.serverName, '10.0.0.200');
       },
     );
   });

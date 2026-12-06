@@ -156,7 +156,25 @@ final class MdnsZeroconfLanAdapter implements ILanSwitchRepository {
     required Map<String, String> knownKeysByDeviceId,
     Duration timeout = const Duration(seconds: 4),
   }) async {
-    final client = MDnsClient();
+    final client = MDnsClient(
+      rawDatagramSocketFactory: (
+        dynamic host,
+        int port, {
+        bool? reuseAddress,
+        bool? reusePort,
+        int? ttl,
+      }) {
+        final allowReusePort =
+            !kIsWeb && (Platform.isMacOS || Platform.isIOS) && (reusePort ?? false);
+        return RawDatagramSocket.bind(
+          host,
+          port,
+          reuseAddress: reuseAddress ?? true,
+          reusePort: allowReusePort,
+          ttl: ttl ?? 255,
+        );
+      },
+    );
     final discovered = <String, SwitchDevice>{};
 
     await _wifiScanner.acquireMulticastLock();

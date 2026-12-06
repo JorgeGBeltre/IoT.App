@@ -23,10 +23,32 @@ class _AuthLoginScreenState extends State<AuthLoginScreen> {
   final TextEditingController _userCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
   bool _obscurePassword = true;
+  bool _prefilledFromVault = false;
   String? _localValidationError;
 
   @override
+  void initState() {
+    super.initState();
+    _applySavedAccountCredentialsIfEmpty();
+    widget.authController.addListener(_applySavedAccountCredentialsIfEmpty);
+  }
+
+  void _applySavedAccountCredentialsIfEmpty() {
+    if (_prefilledFromVault) return;
+    final saved = widget.authController.savedAccountCredentials;
+    if (saved == null || saved.usernameOrEmail.trim().isEmpty) return;
+    _prefilledFromVault = true;
+    if (_userCtrl.text.trim().isEmpty) {
+      _userCtrl.text = saved.usernameOrEmail;
+    }
+    if (_passCtrl.text.isEmpty && saved.password.isNotEmpty) {
+      _passCtrl.text = saved.password;
+    }
+  }
+
+  @override
   void dispose() {
+    widget.authController.removeListener(_applySavedAccountCredentialsIfEmpty);
     _userCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
@@ -200,6 +222,48 @@ class _AuthLoginScreenState extends State<AuthLoginScreen> {
                                   ),
                                 ),
                               ),
+                            ),
+                            Row(
+                              children: <Widget>[
+                                SizedBox(
+                                  width: 24,
+                                  height: 24,
+                                  child: Checkbox(
+                                    key: const Key(
+                                      'auth_remember_credentials_checkbox',
+                                    ),
+                                    value: widget.authController
+                                        .rememberAccountCredentials,
+                                    onChanged: busy
+                                        ? null
+                                        : (v) => widget.authController
+                                            .setRememberAccountCredentials(
+                                              v ?? true,
+                                            ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: GestureDetector(
+                                    onTap: busy
+                                        ? null
+                                        : () => widget.authController
+                                            .setRememberAccountCredentials(
+                                              !widget.authController
+                                                  .rememberAccountCredentials,
+                                            ),
+                                    child: Text(
+                                      es
+                                          ? 'Guardar credenciales en este dispositivo'
+                                          : 'Save credentials on this device',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                             Align(
                               alignment: Alignment.centerRight,

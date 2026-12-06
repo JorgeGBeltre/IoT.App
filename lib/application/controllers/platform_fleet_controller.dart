@@ -10,6 +10,7 @@ import '../../domain/entities/platform_device.dart';
 import '../../domain/entities/switch_device.dart';
 import '../../domain/entities/user_session.dart';
 import '../../infrastructure/api/iot_api_client.dart';
+import '../../infrastructure/lan/mdns_zeroconf_lan_adapter.dart';
 import '../../infrastructure/realtime/fleet_signalr_service.dart';
 import 'switch_fleet_controller.dart';
 
@@ -21,10 +22,12 @@ final class PlatformFleetController extends ChangeNotifier {
     required IotApiClient apiClient,
     required FleetSignalRService realtimeService,
     SwitchFleetController? localSwitchController,
+    MdnsZeroconfLanAdapter? lanAdapter,
     this.commandConfirmationTimeout = const Duration(seconds: 8),
   })  : _apiClient = apiClient,
         _realtime = realtimeService,
-        _localSwitches = localSwitchController {
+        _localSwitches = localSwitchController,
+        _lanAdapter = lanAdapter {
     _bindRealtimeStreams();
     _localSwitches?.addListener(_onLocalSwitchesUpdated);
   }
@@ -32,6 +35,7 @@ final class PlatformFleetController extends ChangeNotifier {
   final IotApiClient _apiClient;
   final FleetSignalRService _realtime;
   final SwitchFleetController? _localSwitches;
+  final MdnsZeroconfLanAdapter? _lanAdapter;
   final Duration commandConfirmationTimeout;
 
   final List<StreamSubscription<dynamic>> _subs =
@@ -1074,7 +1078,7 @@ final class PlatformFleetController extends ChangeNotifier {
 
       final dispatchedMqtt = unlinkData?['factoryResetDispatchedViaMqtt'] == true;
       final unlinkProof = (unlinkData?['unlinkProof'] ?? '').toString().trim();
-      final candidateIp =
+      var candidateIp =
           (unlinkData?['localIp']?.toString().trim().isNotEmpty == true)
               ? unlinkData!['localIp'].toString().trim()
               : (device.localIp.trim().isNotEmpty
@@ -1082,14 +1086,48 @@ final class PlatformFleetController extends ChangeNotifier {
                     : (device.localSwitch?.hostIp.trim() ?? ''));
       if (!dispatchedMqtt &&
           unlinkProof.length == 32 &&
+          candidateIp.isEmpty &&
+          _lanAdapter != null &&
+          device.chipId.trim().isNotEmpty) {
+        final probed = await _lanAdapter.probeUdpLanDevices();
+        for (final c in probed) {
+          if (c.id.trim().toUpperCase() == device.chipId.trim().toUpperCase() &&
+              c.ipAddress != null &&
+              c.ipAddress!.trim().isNotEmpty) {
+            candidateIp = c.ipAddress!.trim();
+            break;
+          }
+        }
+      }
+      if (!dispatchedMqtt &&
+          unlinkProof.length == 32 &&
           candidateIp.isNotEmpty) {
-        await _apiClient.sendLanUnlinkBestEffort(
+        var sent = await _apiClient.sendLanUnlinkBestEffort(
           localIp: candidateIp,
           chipId: device.chipId,
           unlinkProof: unlinkProof,
           deviceKey: device.localSwitch?.deviceKey,
           port: device.localSwitch?.port ?? 8081,
         );
+        if (!sent && _lanAdapter != null && device.chipId.trim().isNotEmpty) {
+          final probed = await _lanAdapter.probeUdpLanDevices();
+          for (final c in probed) {
+            final probedIp = c.ipAddress?.trim() ?? '';
+            if (c.id.trim().toUpperCase() ==
+                    device.chipId.trim().toUpperCase() &&
+                probedIp.isNotEmpty &&
+                probedIp != candidateIp) {
+              sent = await _apiClient.sendLanUnlinkBestEffort(
+                localIp: probedIp,
+                chipId: device.chipId,
+                unlinkProof: unlinkProof,
+                deviceKey: device.localSwitch?.deviceKey,
+                port: c.port ?? 8081,
+              );
+              break;
+            }
+          }
+        }
       }
       if (_localSwitches != null) {
         final localId = device.localSwitch?.deviceId ?? device.chipId;
