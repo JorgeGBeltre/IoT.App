@@ -60,7 +60,7 @@ It connects in real time to **[IoT.Api](https://github.com/JorgeGBeltre/IoT.Api)
 | Feature | Description |
 |---|---|
 | **Clean Architecture** | Pure Dart 3 `Domain` entities and port contracts (`IProvisioningStrategy`), decoupled `Application` controllers/use cases, isolated `Infrastructure` hardware/network adapters, and localized `Presentation` screens |
-| **Unified `IotAppPalette` + 3-Tier Liquid Crystal UI** | Coherent Light (`#F6F7FB`) and Dark (`#0D0D0D`) design tokens (`app_tokens.dart`) with `liquid_crystal_surface.dart` (`LiquidCrystalAmbientBackground`, `LiquidCrystalChrome`, `LiquidCrystalSheet`, `LiquidCrystalCard`, `LiquidCrystalPill`), scroll-safe zero per-card `BackdropFilter` rendering, and `MediaQuery.disableAnimationsOf` accessibility |
+| **Unified `IotAppPalette` + 3-Tier Liquid Crystal UI** | Coherent Light (`#F6F7FB`) and Dark (`#0D0D0D`) design tokens (`app_tokens.dart`) automatically synchronized with the phone's OS appearance (`ThemeMode.system`), `liquid_crystal_surface.dart` (`LiquidCrystalAmbientBackground`, `LiquidCrystalChrome`, `LiquidCrystalSheet`, `LiquidCrystalCard`, `LiquidCrystalPill`), scroll-safe zero per-card `BackdropFilter` rendering, and `MediaQuery.disableAnimationsOf` accessibility |
 | **11-State `ProvisioningManager` Engine** | Standardized commercial onboarding flow (`Searching` → `Found` → `Connecting` → `Configuring Wi-Fi` → `Sending Credentials` → `Waiting Connection` → `Registering` → `Added` / `Failed` / `Timed Out` / `Already Bound`) across 6 hardware transports |
 | **Multi-Schema BLE GATT Quick Pairing** | Automatic discovery and chunked JSON/characteristic framing across VESIS Smart Switch/Sensor/GPS GATT (`12345678-1234-1234-1234-123456789abc`), Transit Validator GATT (`4fafc201-1fb5-459e-8fcc-c5c9c331914b`), Queclink `GV50CG` GATT (`0xFFF0`), and Bluetooth SIG DIS (`0x180A`) |
 | **7-Byte BLE Manufacturer Data & `adopt_only` Mode** | Decodes `0xFFFF` `'V','S'` BLE advertisements (`device_code = 0x01..0x06`, `config_state`, `credential_mode`, `account_bound`, `channel_count`) and supports 1-tap `adopt_only` account binding without overwriting existing Wi-Fi or auto-resolved cellular APN settings |
@@ -70,7 +70,7 @@ It connects in real time to **[IoT.Api](https://github.com/JorgeGBeltre/IoT.Api)
 | **Real-Time SignalR Fleet & Switch Sync** | `FleetSignalRService` streams live `DevicePositionUpdated`, `TelemetryReceived`, `DeviceStatusChanged`, and correlated `CommandAckReceived` updates from **[IoT.Api](https://github.com/JorgeGBeltre/IoT.Api)** |
 | **Clustered Interactive Fleet Map (`FleetMapScreen`)** | Zoom-adaptive spatial marker clustering, category/connectivity filters, live speed/heading telemetry bottom sheets, and Mapbox / OpenStreetMap tile rendering |
 | **Capability-Driven Device Control** | Dedicated tactile `1..4` channel switch controls (`SwitchDetailScreen`), `StartupMode` (`Off`/`On`/`Stay`), `Pulse` inching (`500 ms` steps), `8` UTC timers (`Once`/`Repeat`/`Duration`), `CSE7766` power gauges (`W`/`V`/`A`/`kWh`), 2D EKF LPG tank metrics, and vehicle immobilizer controls |
-| **Bilingual Commercial UX (ES / EN)** | Full Spanish and English localization (`app_strings.dart`, `presentation_labels.dart`) presenting clean commercial terminology with zero raw firmware/protocol leaks |
+| **Bilingual Commercial UX (EN Default / ES)** | Full English (`EN`, default) and Spanish (`ES`) localization (`app_strings.dart`, `presentation_labels.dart`) presenting clean commercial terminology with zero raw firmware/protocol leaks |
 
 ---
 
@@ -197,7 +197,7 @@ IoT.App/
 │   │   ├── storage/                      # Account-namespaced FlutterSecureStorage vault
 │   │   └── wifi/                         # Wi-Fi SSID & network info inspector
 │   └── presentation/
-│       ├── l10n/                         # ES/EN commercial localization & PresentationLabels
+│       ├── l10n/                         # EN (default) / ES commercial localization & PresentationLabels
 │       ├── screens/                      # Auth, Home, Onboarding, SwitchDetail, PlatformDeviceDetail, FleetMap, Settings
 │       ├── theme/                        # IotAppPalette & Light/Dark Material 3 theme
 │       └── widgets/                      # LiquidCrystalSurface, tactile buttons, gauges & cards

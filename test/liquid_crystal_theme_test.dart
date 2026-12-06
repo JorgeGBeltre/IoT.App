@@ -1,5 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iot_app/domain/entities/platform_device.dart';
+import 'package:iot_app/domain/entities/provisioning_machine_state.dart';
+import 'package:iot_app/domain/ports/provisioning_strategy.dart';
+import 'package:iot_app/presentation/l10n/app_strings.dart';
+import 'package:iot_app/presentation/l10n/presentation_labels.dart';
+import 'package:iot_app/presentation/screens/profile_center_screen.dart';
 import 'package:iot_app/presentation/theme/app_theme.dart';
 import 'package:iot_app/presentation/theme/app_tokens.dart';
 import 'package:iot_app/presentation/widgets/liquid_crystal_surface.dart';
@@ -117,6 +123,101 @@ void main() {
 
         expect(find.text('Cromo accesible sin blur'), findsOneWidget);
         expect(find.byType(BackdropFilter), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'defaults to English (EN), exposes zero manual theme controls, and tracks OS brightness automatically',
+      (tester) async {
+        addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+        final uiPrefs = UiPreferencesController();
+        expect(uiPrefs.language, AppLanguage.en);
+        expect(uiPrefs.themeMode, ThemeMode.system);
+        expect(
+          PresentationLabels.onboardingStageTitle(OnboardingVisualStage.idle),
+          'Ready to pair',
+        );
+        expect(
+          PresentationLabels.machineStateTitle(
+            ProvisioningMachineState.completed,
+          ),
+          'Device added successfully',
+        );
+        expect(
+          PresentationLabels.provisioningMethodTitle(
+            ProvisioningMethodId.bleQuickPair,
+          ),
+          'Quick Proximity Pairing',
+        );
+        expect(
+          PresentationLabels.formatCategoryLabel(
+            PlatformDeviceCategory.smartSwitch,
+          ),
+          'Smart Switch',
+        );
+        expect(
+          PresentationLabels.formatOperationalStatus('online'),
+          'Online',
+        );
+
+        tester.platformDispatcher.platformBrightnessTestValue =
+            Brightness.light;
+
+        await tester.pumpWidget(
+          UiPreferencesScope(
+            controller: uiPrefs,
+            child: ListenableBuilder(
+              listenable: uiPrefs,
+              builder: (context, _) {
+                return MaterialApp(
+                  theme: AppTheme.light(),
+                  darkTheme: AppTheme.dark(),
+                  themeMode: uiPrefs.themeMode,
+                  home: const AppSettingsScreen(),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // English is rendered by default and zero manual theme toggles exist
+        expect(find.text('App Language'), findsWidgets);
+        expect(find.byIcon(Icons.light_mode_outlined), findsNothing);
+        expect(find.byIcon(Icons.dark_mode_outlined), findsNothing);
+        expect(find.byType(SegmentedButton<ThemeMode>), findsNothing);
+
+        var scaffoldCtx = tester.element(find.byType(Scaffold));
+        expect(scaffoldCtx.palette.isDark, isFalse);
+        expect(scaffoldCtx.palette.pageBg, const Color(0xFFF6F7FB));
+        expect(uiPrefs.isDarkEffective(scaffoldCtx), isFalse);
+
+        // Phone switches to Dark Mode -> App follows automatically
+        tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+        tester.binding.handlePlatformBrightnessChanged();
+        await tester.pumpAndSettle();
+
+        scaffoldCtx = tester.element(find.byType(Scaffold));
+        expect(scaffoldCtx.palette.isDark, isTrue);
+        expect(scaffoldCtx.palette.pageBg, const Color(0xFF0D0D0D));
+        expect(uiPrefs.isDarkEffective(scaffoldCtx), isTrue);
+
+        // Phone switches back to Light Mode -> App follows automatically
+        tester.platformDispatcher.platformBrightnessTestValue =
+            Brightness.light;
+        tester.binding.handlePlatformBrightnessChanged();
+        await tester.pumpAndSettle();
+
+        scaffoldCtx = tester.element(find.byType(Scaffold));
+        expect(scaffoldCtx.palette.isDark, isFalse);
+        expect(scaffoldCtx.palette.pageBg, const Color(0xFFF6F7FB));
+
+        // Language switching between EN and ES remains functional
+        await tester.tap(find.text('Español'));
+        await tester.pumpAndSettle();
+        expect(uiPrefs.language, AppLanguage.es);
+        expect(find.text('Idioma de la aplicación'), findsWidgets);
       },
     );
   });

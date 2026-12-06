@@ -440,16 +440,14 @@ class ProfileCenterScreen extends StatelessWidget {
                     Divider(color: p.dividerLine, height: 1),
                     ListTile(
                       leading: Icon(
-                        Icons.settings_outlined,
+                        Icons.language_rounded,
                         color: p.brandPrimary,
                       ),
                       title: Text(
-                        s.appearanceTitle,
+                        s.languageTitle,
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
-                      subtitle: Text(
-                        '${p.isDark ? s.darkThemeLabel : s.lightThemeLabel} • ${s.language.displayName}',
-                      ),
+                      subtitle: Text(s.language.displayName),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
@@ -623,7 +621,7 @@ class LanMonitorScreen extends StatelessWidget {
   }
 }
 
-/// Dedicated `AppSettingsScreen` (`Light/Dark` palette & `ES/EN` localization).
+/// Dedicated `AppSettingsScreen` (`EN/ES` localization; theme follows OS automatically).
 class AppSettingsScreen extends StatelessWidget {
   const AppSettingsScreen({super.key});
 
@@ -634,75 +632,45 @@ class AppSettingsScreen extends StatelessWidget {
     final s = uiPrefs.strings;
 
     return Scaffold(
-      appBar: AppBar(title: Text(s.appearanceTitle)),
-      body: ListView(
-        padding: const EdgeInsets.all(AppTokens.spaceLg),
-        children: <Widget>[
-          Container(
-            padding: const EdgeInsets.all(AppTokens.spaceLg),
-            decoration: BoxDecoration(
-              color: p.cardSurface,
-              borderRadius: BorderRadius.circular(AppTokens.radiusLg),
-              border: Border.all(color: p.dividerLine),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  s.appearanceTitle,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
+      appBar: AppBar(title: Text(s.languageTitle)),
+      body: LiquidCrystalAmbientBackground(
+        child: ListView(
+          padding: const EdgeInsets.all(AppTokens.spaceLg),
+          children: <Widget>[
+            LiquidCrystalCard(
+              padding: const EdgeInsets.all(AppTokens.spaceLg),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    s.languageTitle,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: AppTokens.spaceMd),
-                SegmentedButton<ThemeMode>(
-                  segments: <ButtonSegment<ThemeMode>>[
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.light,
-                      icon: const Icon(Icons.light_mode_outlined, size: 18),
-                      label: Text(s.lightThemeLabel),
-                    ),
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.dark,
-                      icon: const Icon(Icons.dark_mode_outlined, size: 18),
-                      label: Text(s.darkThemeLabel),
-                    ),
-                  ],
-                  selected: <ThemeMode>{
-                    p.isDark ? ThemeMode.dark : ThemeMode.light,
-                  },
-                  onSelectionChanged: (sel) => uiPrefs.setThemeMode(sel.first),
-                ),
-                const SizedBox(height: AppTokens.spaceLg),
-                Text(
-                  s.languageTitle,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
+                  const SizedBox(height: AppTokens.spaceMd),
+                  SegmentedButton<AppLanguage>(
+                    segments: const <ButtonSegment<AppLanguage>>[
+                      ButtonSegment<AppLanguage>(
+                        value: AppLanguage.en,
+                        label: Text('English'),
+                      ),
+                      ButtonSegment<AppLanguage>(
+                        value: AppLanguage.es,
+                        label: Text('Español'),
+                      ),
+                    ],
+                    selected: <AppLanguage>{uiPrefs.language},
+                    onSelectionChanged: (sel) =>
+                        uiPrefs.setLanguage(sel.first),
                   ),
-                ),
-                const SizedBox(height: AppTokens.spaceMd),
-                SegmentedButton<AppLanguage>(
-                  segments: const <ButtonSegment<AppLanguage>>[
-                    ButtonSegment<AppLanguage>(
-                      value: AppLanguage.es,
-                      label: Text('Español'),
-                    ),
-                    ButtonSegment<AppLanguage>(
-                      value: AppLanguage.en,
-                      label: Text('English'),
-                    ),
-                  ],
-                  selected: <AppLanguage>{uiPrefs.language},
-                  onSelectionChanged: (sel) => uiPrefs.setLanguage(sel.first),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

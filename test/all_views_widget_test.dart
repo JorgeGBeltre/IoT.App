@@ -49,6 +49,7 @@ import 'package:iot_app/presentation/screens/schedule_timer_screen.dart';
 import 'package:iot_app/presentation/screens/soundwave_pair_screen.dart';
 import 'package:iot_app/presentation/screens/switch_detail_screen.dart';
 import 'package:iot_app/presentation/theme/app_theme.dart';
+import 'package:iot_app/presentation/theme/app_tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -317,7 +318,7 @@ final class _FakeLanRepo implements ILanSwitchRepository {
   SwitchFleetController fleet,
   ProvisioningSessionController session,
   UiPreferencesController uiPrefs,
-}) _buildControllers() {
+}) _buildControllers({AppLanguage initialLanguage = AppLanguage.es}) {
   final ble = _FakeBleRepo();
   final sc = _FakeSmartConfigRepo();
   final ap = _FakeSoftApRepo();
@@ -361,7 +362,7 @@ final class _FakeLanRepo implements ILanSwitchRepository {
   return (
     fleet: fleet,
     session: session,
-    uiPrefs: UiPreferencesController(),
+    uiPrefs: UiPreferencesController(initialLanguage: initialLanguage),
   );
 }
 
@@ -419,8 +420,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Mis dispositivos sincronizados'), findsOneWidget);
 
-        // Toggle Dark Mode & English
-        deps.uiPrefs.toggleTheme();
+        // Toggle language ES -> EN
         deps.uiPrefs.toggleLanguage();
         await tester.pumpAndSettle();
         expect(find.text('Profile'), findsWidgets);
@@ -591,6 +591,60 @@ void main() {
         await deps.session.cancelActiveProvisioning();
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 50));
+      },
+    );
+
+    testWidgets(
+      'IotApp boots in English (EN) by default and follows OS dark/light mode automatically without manual theme buttons',
+      (tester) async {
+        addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+        tester.platformDispatcher.platformBrightnessTestValue =
+            Brightness.light;
+
+        final deps = _buildControllers();
+        final defaultUiPrefs = UiPreferencesController();
+
+        await tester.pumpWidget(
+          IotApp(
+            fleetController: deps.fleet,
+            sessionController: deps.session,
+            uiPreferencesController: defaultUiPrefs,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(defaultUiPrefs.language, AppLanguage.en);
+        expect(defaultUiPrefs.themeMode, ThemeMode.system);
+        expect(find.text('Home'), findsOneWidget);
+        expect(find.text('Scene'), findsOneWidget);
+        expect(find.text('Energy'), findsOneWidget);
+        expect(find.text('Activity'), findsOneWidget);
+        expect(find.text('Profile'), findsOneWidget);
+        expect(find.byIcon(Icons.light_mode_outlined), findsNothing);
+        expect(find.byIcon(Icons.dark_mode_outlined), findsNothing);
+
+        var navCtx = tester.element(find.text('My Devices'));
+        expect(navCtx.palette.isDark, isFalse);
+
+        tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+        tester.binding.handlePlatformBrightnessChanged();
+        await tester.pumpAndSettle();
+
+        navCtx = tester.element(find.text('My Devices'));
+        expect(navCtx.palette.isDark, isTrue);
+
+        await tester.tap(find.text('Profile'));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('App Language'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('App Language'), findsOneWidget);
+        expect(find.text('English'), findsOneWidget);
+        expect(find.byIcon(Icons.light_mode_outlined), findsNothing);
+        expect(find.byIcon(Icons.dark_mode_outlined), findsNothing);
       },
     );
   });

@@ -13,7 +13,7 @@ final class PresentationLabels {
 
   static String onboardingStageTitle(
     OnboardingVisualStage stage, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     return switch (stage) {
@@ -46,7 +46,7 @@ final class PresentationLabels {
 
   static String onboardingStageSubtitle(
     OnboardingVisualStage stage, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     return switch (stage) {
@@ -91,7 +91,7 @@ final class PresentationLabels {
 
   static String provisioningMethodTitle(
     ProvisioningMethodId method, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     return switch (method) {
@@ -110,7 +110,7 @@ final class PresentationLabels {
 
   static String provisioningMethodSubtitle(
     ProvisioningMethodId method, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     return switch (method) {
@@ -134,7 +134,7 @@ final class PresentationLabels {
 
   static String formatCategoryLabel(
     PlatformDeviceCategory category, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     return switch (category) {
@@ -152,7 +152,7 @@ final class PresentationLabels {
   static String formatOperationalStatus(
     String rawStatus, {
     bool onlineLanFallback = false,
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     final norm = rawStatus.trim().toLowerCase();
@@ -168,7 +168,7 @@ final class PresentationLabels {
 
   static String formatRelativeUpdate(
     DateTime? timestamp, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
     DateTime? now,
   }) {
     final es = language == AppLanguage.es;
@@ -196,7 +196,7 @@ final class PresentationLabels {
 
   static String deviceFamilyLabel(
     DeviceFamilyId family, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     return switch (family) {
@@ -273,7 +273,7 @@ final class PresentationLabels {
 
   static String machineStateTitle(
     ProvisioningMachineState state, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     return switch (state) {
@@ -329,7 +329,7 @@ final class PresentationLabels {
   /// before displaying any error message to the end user.
   static String sanitizeUserFacingError(
     Object? rawError, {
-    AppLanguage language = AppLanguage.es,
+    AppLanguage language = AppLanguage.en,
   }) {
     final es = language == AppLanguage.es;
     if (rawError == null) {

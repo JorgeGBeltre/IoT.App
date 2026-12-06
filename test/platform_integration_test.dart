@@ -379,7 +379,8 @@ Map<String, dynamic> _buildSampleDevicesPayload({
 }
 
 Widget _wrapWithTheme(Widget child, [UiPreferencesController? prefs]) {
-  final controller = prefs ?? UiPreferencesController();
+  final controller =
+      prefs ?? UiPreferencesController(initialLanguage: AppLanguage.es);
   return UiPreferencesScope(
     controller: controller,
     child: MaterialApp(
@@ -712,7 +713,9 @@ void main() {
           IotApp(
             fleetController: localFleet,
             sessionController: sessionCtrl,
-            uiPreferencesController: UiPreferencesController(),
+            uiPreferencesController: UiPreferencesController(
+              initialLanguage: AppLanguage.es,
+            ),
             authController: authController,
             platformFleetController: platformFleet,
             provisioningManager: provisioningManager,

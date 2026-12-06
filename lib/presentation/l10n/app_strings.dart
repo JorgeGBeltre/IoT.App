@@ -209,44 +209,23 @@ final class AppStrings {
       ? 'Cambiar red Wi-Fi'
       : 'Change Wi-Fi Network';
 
-  // Profile / Appearance Settings
-  String get appearanceTitle =>
-      isEs ? 'Apariencia e idioma' : 'Appearance & Language';
-  String get lightThemeLabel => isEs ? 'Modo claro' : 'Light Mode';
-  String get darkThemeLabel => isEs ? 'Modo oscuro' : 'Dark Mode';
+  // Profile / Language Settings
   String get languageTitle => isEs ? 'Idioma de la aplicación' : 'App Language';
 }
 
 final class UiPreferencesController extends ChangeNotifier {
   UiPreferencesController({
-    ThemeMode initialThemeMode = ThemeMode.light,
-    AppLanguage initialLanguage = AppLanguage.es,
-  })  : _themeMode = initialThemeMode,
-        _language = initialLanguage;
+    AppLanguage initialLanguage = AppLanguage.en,
+  }) : _language = initialLanguage;
 
-  ThemeMode _themeMode;
   AppLanguage _language;
 
-  ThemeMode get themeMode => _themeMode;
+  ThemeMode get themeMode => ThemeMode.system;
   AppLanguage get language => _language;
   AppStrings get strings => AppStrings(_language);
 
   bool isDarkEffective(BuildContext context) {
-    if (_themeMode == ThemeMode.dark) return true;
-    if (_themeMode == ThemeMode.light) return false;
     return MediaQuery.platformBrightnessOf(context) == Brightness.dark;
-  }
-
-  void setThemeMode(ThemeMode next) {
-    if (_themeMode == next) return;
-    _themeMode = next;
-    notifyListeners();
-  }
-
-  void toggleTheme() {
-    _themeMode =
-        _themeMode == ThemeMode.light ? ThemeMode.dark : ThemeMode.light;
-    notifyListeners();
   }
 
   void setLanguage(AppLanguage next) {

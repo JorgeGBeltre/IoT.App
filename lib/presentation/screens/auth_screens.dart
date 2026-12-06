@@ -116,15 +116,6 @@ class _AuthLoginScreenState extends State<AuthLoginScreen> {
                 child: Text(uiPrefs.language.code),
               ),
               IconButton(
-                tooltip: es ? 'Tema visual' : 'Theme',
-                onPressed: uiPrefs.toggleTheme,
-                icon: Icon(
-                  p.isDark
-                      ? Icons.light_mode_outlined
-                      : Icons.dark_mode_outlined,
-                ),
-              ),
-              IconButton(
                 tooltip: es ? 'Conexión del servicio' : 'Service connection',
                 onPressed: _openConnectionSettingsDialog,
                 icon: const Icon(Icons.tune_rounded),

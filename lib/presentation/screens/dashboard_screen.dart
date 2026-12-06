@@ -268,16 +268,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
               IconButton(
-                tooltip: p.isDark ? s.lightThemeLabel : s.darkThemeLabel,
-                onPressed: uiPrefs.toggleTheme,
-                icon: Icon(
-                  p.isDark
-                      ? Icons.light_mode_outlined
-                      : Icons.dark_mode_outlined,
-                  size: 20,
-                ),
-              ),
-              IconButton(
                 tooltip:
                     s.isEs ? 'Actualizar dispositivos' : 'Refresh devices',
                 onPressed: isScanning ? null : _refreshAll,
