@@ -43,6 +43,7 @@ class _FirmwareOtaScreenState extends State<FirmwareOtaScreen> {
       final pDev = pfc?.findById(widget.platformDeviceId ?? widget.deviceId);
       if (pfc != null && pDev != null) {
         pfc.checkDeviceFirmwareAvailability(pDev);
+        pfc.syncDeviceOtaStatus(pDev);
       }
     });
   }

@@ -38,6 +38,7 @@ import 'package:iot_app/main.dart';
 import 'package:iot_app/presentation/l10n/app_strings.dart';
 import 'package:iot_app/presentation/l10n/presentation_labels.dart';
 import 'package:iot_app/presentation/screens/device_settings_screen.dart';
+import 'package:iot_app/presentation/screens/firmware_ota_screen.dart';
 import 'package:iot_app/presentation/screens/fleet_map_screen.dart';
 import 'package:iot_app/presentation/screens/platform_device_detail_screen.dart';
 import 'package:iot_app/presentation/screens/schedule_timer_screen.dart';
@@ -2498,6 +2499,241 @@ void main() {
         expect(savedSwitches.first.selfApiKey, 'iotk_device_secret');
         expect(savedSwitches.first.hostIp, '10.0.0.150');
         expect(fakeBle.lastProvisionedCredentials?.serverName, '10.0.0.200');
+      },
+    );
+
+    testWidgets(
+      'bindSession uses rotated JWT for SignalR handshake and FirmwareOtaScreen advances progress via /firmware/devices/{id}/status polling without SignalR frames',
+      (tester) async {
+        String? negotiatedBearerHeader;
+        var applyCalled = false;
+        var otaStatusPolls = 0;
+
+        final expiredSession = UserSession(
+          token: 'jwt-expired-old',
+          refreshToken: 'refresh-valid-token',
+          expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 5)),
+          userId: 'u-admin',
+          username: 'admin',
+          email: 'admin@iot.caribe',
+          fullName: 'Admin',
+          tenantId: _tenantId,
+          role: 'Admin',
+        );
+        final storage = InMemorySessionStorage(initialSession: expiredSession);
+
+        final mockHttp = MockClient((req) async {
+          final auth = req.headers['Authorization'] ?? '';
+          if (req.url.path.endsWith('/api/v1/devices') && req.method == 'GET') {
+            if (auth == 'Bearer jwt-expired-old') {
+              return http.Response('{"error":"token_expired"}', 401);
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'items': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': _switchId,
+                    'chipId': 'B81B05BBBC2C',
+                    'name': 'Led1',
+                    'model': 'Relay-Wifi',
+                    'firmwareVersion': 'v0.0.12',
+                    'operationalStatus': 'Online',
+                    'capabilities': <String>['Switch'],
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/api/v1/auth/refresh') &&
+              req.method == 'POST') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'token': 'jwt-rotated-fresh',
+                'refreshToken': 'refresh-rotated-2',
+                'expiresAt': DateTime.now()
+                    .toUtc()
+                    .add(const Duration(hours: 1))
+                    .toIso8601String(),
+                'user': <String, dynamic>{
+                  'id': 'u-admin',
+                  'username': 'admin',
+                  'email': 'admin@iot.caribe',
+                  'fullName': 'Admin',
+                  'tenantId': _tenantId,
+                  'role': 'Admin',
+                },
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/hubs/fleet/negotiate')) {
+            negotiatedBearerHeader = auth;
+            if (auth != 'Bearer jwt-rotated-fresh') {
+              return http.Response('', 401);
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{'connectionToken': 'conn-ota-1'}),
+              200,
+            );
+          }
+          if (req.url.path
+                  .endsWith('/api/v1/firmware/devices/$_switchId/available') &&
+              req.method == 'GET') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'deviceId': _switchId,
+                'currentVersion': 'v0.0.12',
+                'updateAvailable': true,
+                'availableVersion': 'v0.0.14',
+                'releaseNotes': 'OTA streaming fix',
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith(
+                '/api/v1/firmware/devices/$_switchId/apply-available',
+              ) &&
+              req.method == 'POST') {
+            applyCalled = true;
+            return http.Response('{"message":"started"}', 200);
+          }
+          if (req.url.path
+                  .endsWith('/api/v1/firmware/devices/$_switchId/status') &&
+              req.method == 'GET') {
+            if (!applyCalled) {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'deviceId': _switchId,
+                  'chipId': 'B81B05BBBC2C',
+                  'deviceName': 'Led1',
+                  'currentFirmwareVersion': 'v0.0.12',
+                  'otaInProgress': false,
+                  'otaLastChunkSent': 0,
+                  'otaTotalChunks': 0,
+                  'percentage': 0,
+                  'otaCompleted': false,
+                }),
+                200,
+              );
+            }
+            otaStatusPolls += 1;
+            if (otaStatusPolls == 1) {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'deviceId': _switchId,
+                  'chipId': 'B81B05BBBC2C',
+                  'deviceName': 'Led1',
+                  'currentFirmwareVersion': 'v0.0.12',
+                  'otaInProgress': true,
+                  'otaTargetVersion': '0.0.14',
+                  'otaLastChunkSent': 632,
+                  'otaTotalChunks': 854,
+                  'percentage': 74,
+                  'otaCompleted': false,
+                }),
+                200,
+              );
+            }
+            if (otaStatusPolls == 2) {
+              return http.Response(
+                jsonEncode(<String, dynamic>{
+                  'deviceId': _switchId,
+                  'chipId': 'B81B05BBBC2C',
+                  'deviceName': 'Led1',
+                  'currentFirmwareVersion': 'v0.0.12',
+                  'otaInProgress': true,
+                  'otaTargetVersion': '0.0.14',
+                  'otaLastChunkSent': 854,
+                  'otaTotalChunks': 854,
+                  'percentage': 100,
+                  'otaCompleted': false,
+                }),
+                200,
+              );
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'deviceId': _switchId,
+                'chipId': 'B81B05BBBC2C',
+                'deviceName': 'Led1',
+                'currentFirmwareVersion': 'v0.0.14',
+                'otaInProgress': false,
+                'otaTargetVersion': '0.0.14',
+                'otaLastChunkSent': 854,
+                'otaTotalChunks': 854,
+                'percentage': 100,
+                'otaCompleted': true,
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        });
+
+        final apiClient = IotApiClient(
+          sessionStorage: storage,
+          httpClient: mockHttp,
+          initialBaseUrl: 'http://10.0.0.148:5000/api/v1',
+        );
+        apiClient.setSessionInMemory(expiredSession);
+
+        Uri? capturedWsUri;
+        final signalR = FleetSignalRService(
+          httpClient: mockHttp,
+          channelFactory: (uri) {
+            capturedWsUri = uri;
+            throw StateError('no_live_socket_in_unit_test');
+          },
+          enableAutoReconnect: false,
+        );
+        final fleet = PlatformFleetController(
+          apiClient: apiClient,
+          realtimeService: signalR,
+        );
+
+        await fleet.bindSession(
+          expiredSession,
+          serverOrigin: 'http://10.0.0.148:5000',
+        );
+
+        // 1. SignalR negotiate & WebSocket URI MUST use the freshly rotated token, not expiredSession.token
+        expect(negotiatedBearerHeader, 'Bearer jwt-rotated-fresh');
+        expect(capturedWsUri?.queryParameters['access_token'], 'jwt-rotated-fresh');
+
+        // 2. Open FirmwareOtaScreen (default EN) and trigger update without sending any SignalR frames
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            FirmwareOtaScreen(
+              deviceId: 'B81B05BBBC2C',
+              platformDeviceId: _switchId,
+              platformFleetController: fleet,
+            ),
+            UiPreferencesController(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('New version: v0.0.14'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('firmware_ota_apply_btn')));
+        await tester.pump();
+
+        // Poll 1 -> 74% Downloading
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('74%'), findsOneWidget);
+
+        // Poll 2 -> 854/854 InProgress clamped to 99% (not prematurely Completed!)
+        await tester.pump(const Duration(seconds: 2));
+        expect(find.text('99%'), findsOneWidget);
+        expect(find.text('Update completed'), findsNothing);
+
+        // Poll 3 -> otaCompleted: true -> Update completed!
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
+        expect(find.text('Update completed'), findsWidgets);
+
+        fleet.dispose();
+        await signalR.dispose();
       },
     );
   });

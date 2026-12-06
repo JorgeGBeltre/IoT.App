@@ -24,6 +24,7 @@ final class PlatformFleetController extends ChangeNotifier {
     SwitchFleetController? localSwitchController,
     MdnsZeroconfLanAdapter? lanAdapter,
     this.commandConfirmationTimeout = const Duration(seconds: 8),
+    this.otaStatusPollInterval = const Duration(seconds: 2),
   })  : _apiClient = apiClient,
         _realtime = realtimeService,
         _localSwitches = localSwitchController,
@@ -37,6 +38,7 @@ final class PlatformFleetController extends ChangeNotifier {
   final SwitchFleetController? _localSwitches;
   final MdnsZeroconfLanAdapter? _lanAdapter;
   final Duration commandConfirmationTimeout;
+  final Duration otaStatusPollInterval;
 
   final List<StreamSubscription<dynamic>> _subs =
       <StreamSubscription<dynamic>>[];
@@ -54,6 +56,7 @@ final class PlatformFleetController extends ChangeNotifier {
   final Map<String, Map<String, Object?>> _preCommandMetricsByDevice =
       <String, Map<String, Object?>>{};
   final Map<String, Timer> _commandTimeoutTimers = <String, Timer>{};
+  final Map<String, Timer> _otaPollTimers = <String, Timer>{};
   final Map<String, DeviceFirmwareAvailability> _firmwareAvailabilityByDevice =
       <String, DeviceFirmwareAvailability>{};
   final Map<String, DeviceOtaProgressState> _otaProgressByDevice =
@@ -147,10 +150,11 @@ final class PlatformFleetController extends ChangeNotifier {
     bool skipSignalRNegotiation = false,
   }) async {
     await refreshDevices();
+    final effectiveSession = _apiClient.activeSession ?? session;
     await _realtime.connect(
       serverOrigin: serverOrigin,
-      accessToken: session.token,
-      tenantId: session.tenantId,
+      accessToken: effectiveSession.token,
+      tenantId: effectiveSession.tenantId,
       skipNegotiation: skipSignalRNegotiation,
     );
   }
@@ -162,6 +166,7 @@ final class PlatformFleetController extends ChangeNotifier {
 
   Future<void> unbindSession() async {
     _cancelAllCommandTimers();
+    _cancelAllOtaPollTimers();
     await _realtime.disconnect();
     _localSwitches?.clearSessionState();
     _cloudDevices = const <PlatformDevice>[];
@@ -869,6 +874,7 @@ final class PlatformFleetController extends ChangeNotifier {
 
     final res = await _apiClient.applyAvailableDeviceFirmware(device.id);
     if (res case Err(:final failure)) {
+      _cancelOtaPollTimer(device.id);
       _otaProgressByDevice[device.id] = DeviceOtaProgressState(
         deviceId: device.id,
         stage: DeviceOtaStage.error,
@@ -879,7 +885,117 @@ final class PlatformFleetController extends ChangeNotifier {
       notifyListeners();
       return Err(failure);
     }
+    _startOtaStatusPolling(device.id);
     return const Ok(null);
+  }
+
+  Future<void> syncDeviceOtaStatus(
+    PlatformDevice device, {
+    bool startPollingIfActive = true,
+  }) async {
+    if (!_looksLikeUuid(device.id)) return;
+    final res = await _apiClient.getDeviceOtaStatus(device.id);
+    if (res case Ok(:final value)) {
+      final inProgress = value['otaInProgress'] == true;
+      final completed = value['otaCompleted'] == true;
+      final rawErr = value['otaErrorMessage']?.toString().trim();
+      final hasErr = rawErr != null && rawErr.isNotEmpty;
+      final targetVer = value['otaTargetVersion']?.toString().trim();
+      final resolvedVer = (targetVer != null && targetVer.isNotEmpty)
+          ? targetVer
+          : _firmwareAvailabilityByDevice[device.id]?.availableVersion;
+
+      if (hasErr && !inProgress) {
+        _cancelOtaPollTimer(device.id);
+        _otaProgressByDevice[device.id] = DeviceOtaProgressState(
+          deviceId: device.id,
+          stage: DeviceOtaStage.error,
+          percentage: 0,
+          version: resolvedVer,
+          errorMessage: rawErr,
+        );
+        notifyListeners();
+        return;
+      }
+
+      if (completed && !inProgress) {
+        _cancelOtaPollTimer(device.id);
+        final installedVer =
+            value['currentFirmwareVersion']?.toString().trim();
+        final finalVer = (installedVer != null && installedVer.isNotEmpty)
+            ? installedVer
+            : (resolvedVer ?? device.firmwareVersion);
+        _otaProgressByDevice[device.id] = DeviceOtaProgressState(
+          deviceId: device.id,
+          stage: DeviceOtaStage.completed,
+          percentage: 100,
+          version: finalVer,
+        );
+        _firmwareAvailabilityByDevice[device.id] = DeviceFirmwareAvailability(
+          deviceId: device.id,
+          currentVersion: finalVer,
+          updateAvailable: false,
+        );
+        notifyListeners();
+        return;
+      }
+
+      if (inProgress) {
+        final lastChunk = value['otaLastChunkSent'] is num
+            ? (value['otaLastChunkSent'] as num).toInt()
+            : 0;
+        final totalChunks = value['otaTotalChunks'] is num
+            ? (value['otaTotalChunks'] as num).toInt()
+            : 0;
+        final rawPct = value['percentage'] is num
+            ? (value['percentage'] as num).round()
+            : (totalChunks > 0 ? ((lastChunk * 100) ~/ totalChunks) : 0);
+        final clampedPct = rawPct.clamp(0, 99);
+        final prev = _otaProgressByDevice[device.id];
+        final monotonicPct =
+            (prev != null && prev.stage.isActive && prev.version == resolvedVer)
+                ? max(prev.percentage, clampedPct)
+                : clampedPct;
+        final stage = monotonicPct >= 97
+            ? DeviceOtaStage.installing
+            : (monotonicPct >= 90
+                ? DeviceOtaStage.verifying
+                : DeviceOtaStage.downloading);
+        _otaProgressByDevice[device.id] = DeviceOtaProgressState(
+          deviceId: device.id,
+          stage: stage,
+          percentage: monotonicPct,
+          version: resolvedVer,
+        );
+        if (startPollingIfActive && !_otaPollTimers.containsKey(device.id)) {
+          _startOtaStatusPolling(device.id);
+        }
+        notifyListeners();
+      }
+    }
+  }
+
+  void _startOtaStatusPolling(String deviceId) {
+    _cancelOtaPollTimer(deviceId);
+    _otaPollTimers[deviceId] = Timer.periodic(otaStatusPollInterval, (_) {
+      final dev = findById(deviceId);
+      if (dev == null) {
+        _cancelOtaPollTimer(deviceId);
+        return;
+      }
+      unawaited(syncDeviceOtaStatus(dev, startPollingIfActive: false));
+    });
+  }
+
+  void _cancelOtaPollTimer(String deviceId) {
+    _otaPollTimers.remove(deviceId)?.cancel();
+  }
+
+  void _cancelAllOtaPollTimers() {
+    for (final t in _otaPollTimers.values) {
+      t.cancel();
+    }
+    _otaPollTimers.clear();
   }
 
   Future<Result<String>> changeDeviceWifi(
@@ -1136,6 +1252,7 @@ final class PlatformFleetController extends ChangeNotifier {
         }
       }
       _cancelCommandTimerForDevice(device.id);
+      _cancelOtaPollTimer(device.id);
       _commandStatesByDevice.remove(device.id);
       _preCommandMetricsByDevice.remove(device.id);
       _explicitTimersByDeviceId.remove(device.id);
@@ -1610,6 +1727,10 @@ final class PlatformFleetController extends ChangeNotifier {
               _firmwareAvailabilityByDevice[dev.id]?.availableVersion,
           errorMessage: evt.errorMessage,
         );
+        if (stage == DeviceOtaStage.completed ||
+            stage == DeviceOtaStage.error) {
+          _cancelOtaPollTimer(dev.id);
+        }
         if (stage == DeviceOtaStage.completed) {
           _firmwareAvailabilityByDevice[dev.id] = DeviceFirmwareAvailability(
             deviceId: dev.id,
@@ -1788,6 +1909,7 @@ final class PlatformFleetController extends ChangeNotifier {
   @override
   void dispose() {
     _cancelAllCommandTimers();
+    _cancelAllOtaPollTimers();
     for (final s in _subs) {
       s.cancel();
     }

@@ -166,7 +166,24 @@ final class FleetSignalRService {
   void updateAccessToken(String nextToken) {
     final trimmed = nextToken.trim();
     if (trimmed.isEmpty) return;
+    final changed = _lastToken != trimmed;
     _lastToken = trimmed;
+    if (changed &&
+        !_isConnected &&
+        !_manuallyStopped &&
+        enableAutoReconnect &&
+        _lastServerOrigin != null &&
+        _lastTenantId != null) {
+      _reconnectAttempt = 0;
+      _reconnectTimer?.cancel();
+      unawaited(
+        connect(
+          serverOrigin: _lastServerOrigin!,
+          accessToken: trimmed,
+          tenantId: _lastTenantId!,
+        ),
+      );
+    }
   }
 
   Stream<RealtimePositionEvent> get onPositionUpdated => _positionCtrl.stream;
@@ -416,8 +433,9 @@ final class FleetSignalRService {
         final pct = payload['percentage'] is num
             ? (payload['percentage'] as num).round()
             : (totalChunks > 0 ? ((currentChunk * 100) ~/ totalChunks) : 0);
-        final completed =
-            payload['completed'] == true || status == 'Completed' || pct >= 100;
+        final completed = payload['completed'] == true ||
+            status.trim().toLowerCase() == 'completed';
+        final effectivePct = completed ? 100 : pct.clamp(0, 99);
         final errMsg = payload['errorMessage']?.toString();
         final ts = DateTime.tryParse(
               (payload['timestamp'] ?? '').toString(),
@@ -431,7 +449,7 @@ final class FleetSignalRService {
               version: payload['version']?.toString(),
               currentChunk: currentChunk,
               totalChunks: totalChunks,
-              percentage: pct.clamp(0, 100),
+              percentage: effectivePct,
               status: status.isNotEmpty
                   ? status
                   : (completed ? 'Completed' : 'InProgress'),
